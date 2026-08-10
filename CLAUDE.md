@@ -246,14 +246,32 @@ emorobots/
 
 ## Concurrency model
 
-- One reader thread per transport. It stamps `local_clock()` on arrival and
-  pushes to a `queue.Queue`.
-- Qt key events push to the same queue.
-- A 5 ms `QTimer` in the Qt thread drains the queue and steps the FSM.
-- The EEG viewer keeps its own independent 30 ms timer.
+Threads, and only these threads:
 
-The FSM therefore runs single-threaded with no locks. Instrument the drain loop
-with a jitter counter and surface it in the status panel.
+1. **Transport reader thread.** Stamps `local_clock()` on arrival, before
+   queueing, and pushes to a shared `queue.Queue`.
+2. **Recorder worker thread**, owned by `acquisition/recorder_service.py`. Every
+   blocking, hardware-facing LabRecorder operation lives here — the `update`
+   settle wait, `wait_until_recording`, `wait_for_consumer`, the flush wait on
+   stop, and the periodic file-growth health check. It posts timestamped
+   `RECORDING_CONFIRMED` / `RECORDING_FAILED` / `RECORDING_STALLED` messages onto
+   the same queue, which the FSM consumes like any other event.
+3. **Qt main thread.** Key events push to the same queue. A 5 ms `QTimer` drains
+   the queue and steps the FSM. The EEG viewer runs on its own independent 30 ms
+   timer.
+
+The FSM therefore runs single-threaded with no locks, and never blocks. A
+multi-second blocking call on the 5 ms drain timer would freeze the GUI and stall
+event processing — that is why thread 2 exists and why no acquisition call may
+be made synchronously from the FSM.
+
+Instrument the drain loop with a jitter counter and surface it in the status panel.
+
+**Marker emission is single-writer.** Only the FSM thread pushes to the LSL
+marker outlet. `pylsl` outlets give no ordering guarantee across concurrent
+writers, and out-of-order markers in the XDF would be silently wrong rather than
+loudly broken. If any other thread needs a marker emitted, it enqueues an event
+and lets the FSM emit it.
 
 ## PySide6 migration notes
 
@@ -267,7 +285,35 @@ The prototype viewer targets PyQt5. When porting:
 - Qt6 enums are scoped: `Qt.Key.Key_Space`, `Qt.FocusPolicy.StrongFocus`,
   `Qt.KeyboardModifier.KeypadModifier`.
 - `live_eeg_viewer.py` has module-level configuration constants. The refactored
-  `EEGView` widget must take a config object instead.
+  `EEGView` widget must take a config object and an injected inlet instead;
+  stream resolution stays in `acquisition/lsl_discovery.py`.
+
+### Viewer display mode — fixed gain is the default
+
+The prototype z-scores each channel over the scrolling window, every frame. That
+is the wrong default for this widget's actual job.
+
+The viewer exists so the researcher can spot railing, DC drift, impedance
+problems, and dead channels. Per-window normalization destroys exactly those
+signals: a dead channel is amplified to look like a healthy one, absolute
+amplitude is discarded, and the baseline visibly breathes as artifacts enter and
+leave the window. A quality monitor that hides quality problems is worse than no
+monitor, because it is trusted.
+
+Therefore:
+
+- **Default mode: fixed gain in µV**, with a per-channel scale control and a
+  configurable default scale. Amplitude is preserved and comparable across
+  channels.
+- **Normalized mode** stays available as an explicit toggle, for when the goal is
+  reading morphology rather than judging quality.
+- Regardless of mode, the status area shows a **per-channel RMS readout in µV**,
+  updated about once per second. A number is more diagnostic than a trace for
+  spotting a dead or railing channel, and it survives whatever the display mode
+  is doing.
+- Guard against `nominal_srate == 0` or irregular-rate streams: the prototype
+  computes `buffer_length = int(WINDOW_SECONDS * sampling_rate)`, which silently
+  yields an empty buffer. Fall back to a timestamp-driven buffer and warn.
 
 ## Data outputs
 
@@ -291,6 +337,115 @@ on decoded fields rather than `str.startswith`.
 `OUTPUT_ROOT` must be validated at startup to contain no whitespace, with an
 error message explaining the LabRecorder RCS limitation (its `filename` command
 is whitespace-split plain text).
+
+## Prototype review findings (binding)
+
+These came out of the pre-implementation review of the four prototypes. They are
+decisions, not suggestions.
+
+### Module boundaries
+
+- **LabRecorder RCS is a second, unrelated protocol.** It is newline-delimited
+  plain text with no envelope and no acknowledgement, and the PC is the client to
+  LabRecorder's server. It lives entirely in `acquisition/labrecorder.py` and
+  must never be routed through `core/transport/`, which owns only the v1 robot
+  envelope. Conflating them would couple `core/` to acquisition concerns.
+- **`MarkerCodec` is pure, the outlet is not.** `core/markers.py` contains only
+  encode/decode and imports nothing beyond the standard library. The live
+  `pylsl.StreamOutlet` wrapper lives in the acquisition layer and is injected
+  into the runner. If the outlet lived in `core/`, then `core/` would
+  transitively require live LSL and requirement 5 would break.
+- "Two independent processes" refers to the code we write. The runner, the robot
+  simulator, LabRecorder, and the EEG driver are four OS processes; LabRecorder
+  being external is not a violation of the rule.
+
+### Marker timestamps must be threaded through, not recomputed
+
+When the FSM emits an LSL marker for an inbound event, it passes the timestamp
+captured by the reader thread on arrival: `outlet.push_sample(..., timestamp=captured)`.
+It must **never** call `local_clock()` again at push time.
+
+Recomputing would place the marker at dequeue time — tens of milliseconds late,
+jittered by the drain loop, and inconsistent with the same event in
+`events.jsonl`. Enforce this structurally rather than by discipline: the marker
+emission API should require a timestamp argument with no default, so forgetting
+it is a type error rather than a silent 30 ms bias.
+
+### Clock source
+
+`local_clock()` is what makes EEG, markers, and the event log share one domain.
+
+- Use `pylsl.local_clock()` whenever `pylsl` is importable — **including under
+  `--no-lsl`**, which disables outlets and recording, not the clock. This keeps
+  the domain intact in almost every development scenario.
+- Only if `pylsl` is genuinely unavailable, fall back to `time.perf_counter()`.
+- `session_metadata.json` records `clock_source` explicitly. A session must never
+  be able to silently claim an alignment it does not have.
+
+### Recording confirmation must have a hardware-free path
+
+`recorder_service.py` defines a recorder interface with two implementations: the
+real `LabRecorderRecorder`, and a `NullRecorder` that confirms immediately for
+`--no-lsl` runs. The FSM's `STARTING_RECORDING → recording confirmed` edge is
+identical in both cases.
+
+### Verify the marker stream is actually being recorded
+
+This is the highest-severity latent failure in the prototypes and must be closed
+before any pilot session.
+
+`update_streams(settle_time=2.5)` followed by `select_all()` records only the
+streams LabRecorder resolved within the settle window. If the **marker** stream
+resolves slowly it is dropped silently, while the EEG stream keeps growing — so
+`wait_until_recording()` passes and you get an XDF with clean EEG and no markers.
+That recording is unrecoverable, and you would not find out until analysis.
+
+Required sequence, all before the session is allowed to start:
+
+1. Create the marker outlet.
+2. Confirm the outlet is resolvable on the network via `pylsl.resolve_byprop`
+   before calling `update_streams`.
+3. `update_streams`, then `select_all`.
+4. Call `wait_for_consumer()` on the marker outlet to confirm LabRecorder
+   actually attached to it.
+5. **Fail loudly and refuse to start** if step 2 or 4 does not succeed. Do not
+   warn and continue. A refused session costs minutes; a marker-less recording
+   costs the whole session.
+
+Assert on *expected* streams by name, never merely that some file is growing.
+
+### Other prototype fixes to carry into the refactor
+
+- **Predicted output path is best-effort.** `_resolve_path` reconstructs
+  LabRecorder's filename in Python; LabRecorder's real construction, or its
+  "file exists → rename old" behavior, can diverge. Keep unique per-session
+  directories, and treat a path mismatch as a warning with a directory rescan
+  rather than a hard failure.
+- **Create output directories from the runner**, before calling `set_filename`.
+  Do not rely on LabRecorder auto-creating nested template subdirectories; that
+  behavior is unverified on the target machine.
+- **`wait_until_recording` splits its deadline.** The prototype consumes one
+  budget across both the file-existence wait and the growth wait, so a
+  late-appearing file leaves no budget to confirm growth and fails spuriously.
+  Give each phase its own timeout.
+- **Teardown always goes through `stop()` and a confirmed flush** before any
+  process termination, on the exception path as well as the happy path. The
+  prototype's `process.terminate()` in `finally` can truncate the XDF footer.
+- **`MarkerOutlet.close()` must leave a usable object.** Setting the outlet to
+  `None` turns later calls into `AttributeError`; raise a clear "outlet is
+  closed" error instead.
+- **`summarize` completeness is off by one**: `effective_rate` uses intervals
+  `(n-1)/duration` while `completeness` uses samples `n/expected`, so it reads
+  slightly over 100%. Make both consistent.
+- **Epoching mixes clocks by design.** Onset comes from real timestamps via
+  `searchsorted`, while `n_pre`/`n_post` come from the nominal rate — so epoch
+  spans drift if the effective rate does. Keep the nominal-rate windows, since
+  fixed-shape arrays are needed downstream, but add an explicit check that warns
+  when effective and nominal rates differ by more than 1%, and record the
+  measured effective rate alongside the epochs. Documenting the caveat is not
+  enough; the drift must be detectable from the outputs.
+- **Never silently take `by_type["EEG"][0]`.** If more than one EEG or marker
+  stream is present, require an explicit name and raise otherwise.
 
 ## Coding standards
 
