@@ -71,7 +71,11 @@ pinned packages are for the acquisition and GUI phases, plus the dev tooling.
 
 Python 3.11 is the contract, not just what happens to be installed: newer
 interpreters are more permissive in places, so run the suite in this
-environment rather than on a system Python.
+environment rather than on a system Python. Importing the package raises
+`UnsupportedPythonError` on anything else. Because `conda activate` is a silent
+no-op in a non-interactive shell, invoke the environment's interpreter by full
+path there — see [docs/setup-windows.md](docs/setup-windows.md) for the path on
+the current development machine.
 
 ## Running the checks
 

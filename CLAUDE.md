@@ -21,19 +21,7 @@ architecture:
 
 ## Development environment
 
-All work runs in the **`emorobots` Conda environment, Python 3.11.15**:
-
-```
-conda activate emorobots
-```
-
-In a non-interactive shell `conda activate` silently does nothing and `python`
-still resolves to the system Python 3.13. Invoke the environment's interpreter
-by full path instead:
-
-```
-C:\Users\alonso.valderrama.ex\AppData\Local\miniconda3\envs\emorobots\python.exe
-```
+All work runs in a Conda environment named **`emorobots`**, on **Python 3.11**.
 
 **Python 3.11 is the contract, not merely what happens to be installed.** Newer
 interpreters are more permissive and will hide real failures: P0's suite passed
@@ -41,6 +29,22 @@ completely on 3.13 while `core/messages.py` could not be imported at all on
 3.11, because 3.11's `dataclasses` rejects an unhashable default and 3.13 does
 not. Run `pytest`, `ruff` and `mypy` in this environment before calling a phase
 done.
+
+The contract is enforced in two places, so a wrong interpreter fails loudly
+rather than passing a suite it should not:
+
+- `pyproject.toml` declares `requires-python = ">=3.11,<3.12"`, which stops an
+  install onto the wrong interpreter.
+- `emorobots/_interpreter.py` re-checks at import time and raises
+  `UnsupportedPythonError`, which stops a *run* on the wrong interpreter even
+  when the package was never installed — the case `pythonpath = ["src"]` makes
+  easy to hit.
+
+**Invoke the environment's interpreter by its full path.** In a non-interactive
+shell `conda activate emorobots` silently does nothing and `python` still
+resolves to the system interpreter, so activation cannot be relied on from
+scripts, CI, or an agent session. The path is machine-specific and therefore
+lives in [docs/setup-windows.md](docs/setup-windows.md), not in this file.
 
 `pytest` is configured with `pythonpath = ["src", "tests"]`, so the suite runs
 from a clone with no editable install, and test modules can import

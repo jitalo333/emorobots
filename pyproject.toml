@@ -7,7 +7,9 @@ name = "emorobots"
 version = "0.1.0"
 description = "EEG acquisition with robot-driven emotional stimulation"
 readme = "README.md"
-requires-python = ">=3.11"
+# Upper bound is deliberate, not caution: 3.12+ accepts code that 3.11 rejects,
+# so a session on a newer interpreter would pass checks the target cannot.
+requires-python = ">=3.11,<3.12"
 license = { text = "MIT" }
 authors = [{ name = "emorobots" }]
 dependencies = []
