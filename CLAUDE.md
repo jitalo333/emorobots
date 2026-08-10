@@ -131,6 +131,31 @@ dependency. Keep the mapping in config so it can be changed.
 `ESC` must be pressed **twice within 2 seconds** to abort. A single press shows a
 confirmation banner that clears after the timeout.
 
+### Consequence 4 — the abort path must not depend on the robot
+
+**THE PC'S ABORT PATH MUST NOT DEPEND ON THE ROBOT'S CONFIRMATION.** Double
+`ESC` stops the recording, marks `SESSION_ABORTED` and closes the files whether
+or not `ABORTED` ever arrives. The PC sends `ABORT` and continues; it does not
+block on the reply, does not hold a file open pending one, and has no state that
+only a reply can leave.
+
+A late `ABORTED` is logged as a **delayed confirmation** — an ordinary event
+carrying its own arrival timestamp, written after the session was already
+closed. It is never a precondition. Neither is its absence a failure: a session
+aborted against a silent robot is complete, not truncated.
+
+The reasoning is the failure mode the abort exists for. A researcher aborts
+because something has gone wrong, and "the robot stopped answering" is among the
+likeliest things to have gone wrong. An abort that waits on the robot is broken
+in precisely the case it was written for, and the cost of that bug is the whole
+recording.
+
+This path is **not exercised by the simulator**: `--drop-rate` deliberately never
+drops `ABORTED`, so every simulated abort gets its confirmation. It therefore
+needs an explicit test in **P5** — abort with the robot silent, and with the
+robot gone — asserting that the recording was stopped, `SESSION_ABORTED` was
+marked, and the files were closed regardless.
+
 ## Wire protocol
 
 Newline-delimited JSON, UTF-8, one object per line.
@@ -204,7 +229,8 @@ FINISHING
 
 Global transition from any state: researcher `ABORT` (double `ESC`) →
 `ABORTING` → send `ABORT` to robot, stop recording cleanly, mark
-`SESSION_ABORTED`, close files → `DONE`.
+`SESSION_ABORTED`, close files → `DONE`. `ABORTING → DONE` is driven by the
+recorder's own teardown, never by the robot's `ABORTED`; see Consequence 4.
 
 Note that `AWAITING_SUBJECT_READY` accepts any of the three valence keys as a
 simple acknowledgement. Log which one was pressed anyway — it costs nothing and
