@@ -58,9 +58,9 @@ Importing `emorobots` on anything outside `>=3.11,<3.12` raises
 green suite on 3.13 says nothing about whether the code runs on the target, and
 that exact situation cost a debugging session in P0.
 
-## Line endings and encodings
+## Encodings
 
-Windows editors and PowerShell output redirection prepend a UTF-8 BOM to files.
-`scripts/poke_robot.py` strips a leading BOM from each input line for that
-reason, so a command script produced by `Out-File` or `>` still works. Anything
-else that reads a piped script should do the same.
+PowerShell redirection (`>`, `Out-File`) and most Windows editors write files
+with a UTF-8 BOM, which matters when piping a command script into
+`scripts/poke_robot.py`. That case is already handled; see
+[docs/decisions.md](decisions.md).

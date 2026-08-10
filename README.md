@@ -97,4 +97,9 @@ the `perf_counter` fallback and one test skips.
 src/emorobots/    the package (see CLAUDE.md for the full tree)
 prototypes/       the four original scripts, kept verbatim as the refactor reference
 tests/            pytest suite; helpers.py holds shared test utilities
+docs/             decision record and machine-specific setup
 ```
+
+`CLAUDE.md` is the specification and holds only what code must not violate.
+[docs/decisions.md](docs/decisions.md) holds the reasoning behind those rules,
+and [docs/setup-windows.md](docs/setup-windows.md) the machine-specific setup.

@@ -542,11 +542,16 @@ Assert on *expected* streams by name, never merely that some file is growing.
 - **Never silently take `by_type["EEG"][0]`.** If more than one EEG or marker
   stream is present, require an explicit name and raise otherwise.
 
-## What P0 and P1 pinned down
+## Invariants established by earlier phases
 
-Decisions taken while building the protocol layer, the transports and the robot
-simulator. They are settled; the reasoning is recorded so it does not have to be
-rediscovered.
+Rules that came out of building the protocol layer, the transports and the robot
+simulator, and that **later code could still violate**. They are settled; do not
+re-litigate them.
+
+Only that kind of rule belongs here. Why each was chosen, what was tried first,
+and workarounds already frozen into the code and its tests live in
+[docs/decisions.md](docs/decisions.md). See the working-style rule on keeping
+this file a specification rather than a changelog.
 
 ### `core/clock.py`
 
@@ -554,10 +559,9 @@ rediscovered.
   to change time domain halfway through.
 - `clock_source()` returns the string that goes into `session_metadata.json`.
   Read it there rather than assuming LSL.
-- There is deliberately **no** "disable LSL" switch. Tests reach the fallback by
-  binding `sys.modules["pylsl"] = None`, which is the same condition the
-  production code reacts to, and reach the LSL branch by injecting a fake
-  module. One further test runs against the real installed `pylsl`.
+- There is deliberately **no** "disable LSL" switch, and none may be added.
+  `--no-lsl` disables outlets and recording, not the clock: the only condition
+  that selects the fallback is `pylsl` being genuinely unimportable.
 
 ### `core/messages.py`
 
@@ -571,8 +575,8 @@ rediscovered.
   `READY` payload, which is where a version mismatch gets a clear message.
 - `payload` is a read-only `MappingProxyType`; the type crossing module
   boundaries is the message, never a bare dict. Its dataclass default must stay
-  `field(default_factory=dict)` — a shared `MappingProxyType` constant is
-  unhashable and Python 3.11 rejects it at class-definition time.
+  `field(default_factory=dict)` and must never become a shared constant
+  (docs/decisions.md records why 3.11 refuses to define the class if it does).
 - `MessageFactory.now` has no default. Every `sender_time` must be traceable to
   a clock somebody chose.
 
@@ -645,6 +649,15 @@ rediscovered.
 - Run the tests at the end of each phase and show the output.
 - Ask before implementing anything ambiguous. Never guess at experiment semantics.
 - Flag every timing-sensitive assumption explicitly.
+- **Keep this file a specification, not a changelog.** At the end of every
+  phase, only what future code could violate belongs here — invariants,
+  constraints, rules. The narrative of how a decision was reached, what was
+  tried first, and workarounds already frozen into the code and its tests go to
+  `docs/decisions.md`, with a one-line pointer from here if the rule needs the
+  reasoning to make sense. This applies to P2 through P6 exactly as it applied
+  to P0 and P1; without it the record of past phases outgrows the specification
+  it is supposed to serve. Machine-specific facts go to `docs/setup-windows.md`
+  for the same reason: this file is handed to the robot team.
 
 ## Commit policy
 
