@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "emorobots"
+version = "0.1.0"
+description = "EEG acquisition with robot-driven emotional stimulation"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "emorobots" }]
+dependencies = []
+
+[project.optional-dependencies]
+# Installed from P3 onwards. core/ must stay importable without any of these.
+acquisition = ["pylsl", "pyxdf", "numpy"]
+gui = ["PySide6", "pyqtgraph"]
+dev = ["pytest", "ruff", "mypy"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/emorobots"]
+
+[tool.pytest.ini_options]
+# Keeps `pytest` working straight from a clone, without an editable install.
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 88
+src = ["src", "tests"]
+target-version = "py311"
+# The four original scripts are kept verbatim as the reference for the
+# refactor. Linting them would only produce noise about code we are replacing.
+extend-exclude = ["prototypes"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["emorobots", "helpers"]
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "src"
+packages = ["emorobots"]
+strict = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false

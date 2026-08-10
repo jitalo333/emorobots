@@ -1,0 +1,27 @@
+# emorobots runtime and development dependencies.
+#
+# Policy (CLAUDE.md): pin exact versions once a version has been tested and
+# works. Anything not yet exercised by code in this repository stays commented
+# out with the phase that will introduce it, so this file never claims a
+# dependency has been validated when it has not.
+
+# --- transport (P0) ---------------------------------------------------------
+# core/transport/ is standard library only: socket, json, queue, threading.
+# Nothing to install.
+
+# --- LSL & acquisition (P3) -------------------------------------------------
+# core/clock.py imports pylsl opportunistically and falls back to
+# time.perf_counter(), so P0 runs without it. Install it as soon as an LSL
+# machine is available: the fallback clock cannot be aligned with the EEG.
+# pylsl==
+# pyxdf==
+numpy==2.4.4
+
+# --- GUI (P4) ---------------------------------------------------------------
+# PySide6==
+# pyqtgraph==
+
+# --- dev & test (P0) --------------------------------------------------------
+pytest==9.1.1
+ruff==0.16.2
+mypy==2.3.0
