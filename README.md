@@ -10,7 +10,8 @@ lives in [CLAUDE.md](CLAUDE.md).
 
 ## Status
 
-Phase **P0** is complete: the time domain, the wire protocol, and the transports.
+Phases **P0** (time domain, wire protocol, transports) and **P1** (robot
+simulator) are complete.
 
 | Module | Role |
 |---|---|
@@ -19,8 +20,39 @@ Phase **P0** is complete: the time domain, the wire protocol, and the transports
 | `core/transport/base.py` | `Transport` protocol, `Stamped`, and the arrival-timestamp guarantee |
 | `core/transport/tcp_json.py` | Newline-delimited JSON over TCP, both roles, with client reconnection |
 | `core/transport/loopback.py` | In-process pair for tests and hardware-free runs |
+| `robot/playlist.py` | Trial durations and the seeded milestone schedule |
+| `robot/behavior.py` | The LISTENING/PLAYING machine, as pure logic |
+| `robot/simulator.py` | TCP server, playback loop, link fault injection, console |
 
 Nothing here needs an EEG cap, a robot, or LabRecorder.
+
+## Running the robot simulator
+
+In its own terminal. It listens and waits; it never connects outwards.
+
+```bash
+python scripts/run_robot_sim.py
+```
+
+In a second terminal, drive it by hand and watch the events come back:
+
+```bash
+python scripts/poke_robot.py
+```
+
+`poke_robot` reads stdin, so a session can be scripted by piping a file of
+commands into it. Type `help` for the command list.
+
+To rehearse the PC's soft-timeout and stall handling, give the link some
+character — dropped events, delay, and jitter:
+
+```bash
+python scripts/run_robot_sim.py --latency-ms 60 --jitter-ms 20 --drop-rate 0.2
+```
+
+`READY` and `ABORTED` are never dropped: losing the handshake would look like a
+broken robot rather than a lossy link, and losing the abort acknowledgement
+would hide the one reply a researcher needs to trust the abort path.
 
 ## Setup
 
