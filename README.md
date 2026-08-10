@@ -24,13 +24,22 @@ Nothing here needs an EEG cap, a robot, or LabRecorder.
 
 ## Setup
 
-Python 3.11 or newer.
+Work in the `emorobots` Conda environment (Python 3.11.15).
 
 ```bash
-python -m pip install -e ".[dev]"
+conda activate emorobots
 ```
 
-`core/` itself has no third-party dependencies, and a test enforces that.
+```bash
+pip install -r requirements.txt
+```
+
+`core/` itself has no third-party dependencies, and a test enforces that. The
+pinned packages are for the acquisition and GUI phases, plus the dev tooling.
+
+Python 3.11 is the contract, not just what happens to be installed: newer
+interpreters are more permissive in places, so run the suite in this
+environment rather than on a system Python.
 
 ## Running the checks
 
@@ -41,6 +50,10 @@ python -m pytest
 ```bash
 python -m ruff check . ; python -m mypy
 ```
+
+With `pylsl` installed, `core.clock` resolves to `pylsl.local_clock` and the
+suite exercises the real LSL time domain. Without it, the suite still passes on
+the `perf_counter` fallback and one test skips.
 
 ## Layout
 
