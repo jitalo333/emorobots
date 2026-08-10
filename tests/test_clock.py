@@ -9,6 +9,7 @@ on a machine that has pylsl, and the LSL path is reachable on one that does not.
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import time
 import types
@@ -92,6 +93,27 @@ def test_set_clock_overrides_and_reset_restores(monkeypatch):
     clock.reset_clock()
     monkeypatch.setitem(sys.modules, "pylsl", None)
     assert clock.clock_source() == clock.CLOCK_SOURCE_FALLBACK
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("pylsl") is None, reason="pylsl is not installed"
+)
+def test_real_pylsl_is_used_when_actually_installed():
+    """The primary path, against the real library rather than a fake module.
+
+    The fake-module test above proves the *branch* is taken; this proves the
+    branch works — that liblsl loads, that ``local_clock`` is callable, and
+    that what ``resolve_clock`` returns really is that function. An import that
+    succeeds but whose native library fails to load would be caught here and
+    nowhere else, and it would otherwise show up as a silent fallback to
+    ``perf_counter`` in a real session.
+    """
+    import pylsl
+
+    resolved = clock.resolve_clock()
+
+    assert resolved.source == clock.CLOCK_SOURCE_LSL
+    assert resolved.now() == pytest.approx(pylsl.local_clock(), abs=1.0)
 
 
 def test_fallback_is_monotonic(monkeypatch):

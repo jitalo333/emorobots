@@ -1,25 +1,36 @@
 # emorobots runtime and development dependencies.
 #
+# Target environment: the `emorobots` Conda environment, Python 3.11.15.
+#     conda activate emorobots
+#     pip install -r requirements.txt
+#
 # Policy (CLAUDE.md): pin exact versions once a version has been tested and
-# works. Anything not yet exercised by code in this repository stays commented
-# out with the phase that will introduce it, so this file never claims a
-# dependency has been validated when it has not.
+# works. Every version below is the one installed in that environment. Where a
+# package is installed but not yet touched by any code in this repository, the
+# comment says so, so the pin is never mistaken for a validation we do not have.
 
 # --- transport (P0) ---------------------------------------------------------
-# core/transport/ is standard library only: socket, json, queue, threading.
-# Nothing to install.
+# core/transport/ is standard library only: socket, json, queue, threading,
+# select. Nothing to install.
 
 # --- LSL & acquisition (P3) -------------------------------------------------
-# core/clock.py imports pylsl opportunistically and falls back to
-# time.perf_counter(), so P0 runs without it. Install it as soon as an LSL
-# machine is available: the fallback clock cannot be aligned with the EEG.
-# pylsl==
-# pyxdf==
-numpy==2.4.4
+# pylsl is exercised now: core/clock.py resolves local_clock() through it, and
+# tests/test_clock.py asserts against the real library, not a fake module.
+pylsl==1.18.2
+# Used by the prototypes; the xdf_io refactor lands in P3.
+pyxdf==1.17.5
+numpy==2.4.6
 
 # --- GUI (P4) ---------------------------------------------------------------
-# PySide6==
-# pyqtgraph==
+# PySide6 is the decided toolkit (Qt6, LGPL). Installed and verified to import
+# (Qt 6.11.1), but no repository code uses it yet.
+PySide6==6.11.1
+pyqtgraph==0.14.0
+# NOTE: the environment also has PyQt5, which the prototypes target. With both
+# bindings present pyqtgraph picks one at import time, so the P4 viewer must set
+# PYQTGRAPH_QT_LIB=PySide6 before importing pyqtgraph, as CLAUDE.md requires.
+# PyQt5 is intentionally NOT pinned here: it belongs to prototypes/, not to the
+# refactored package.
 
 # --- dev & test (P0) --------------------------------------------------------
 pytest==9.1.1
