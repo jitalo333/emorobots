@@ -219,9 +219,21 @@ LISTENING
  └─ START_STIMULUS   ──> emit STIMULUS_STARTED ────────────> PLAYING
 PLAYING
  ├─ milestone offset reached ──> emit STIMULUS_MILESTONE ──> (stay)
- ├─ total duration reached ──> emit STIMULUS_ENDED(is_last) ──> LISTENING
- └─ ABORT ──> emit ABORTED ────────────────────────────────> LISTENING
+ └─ total duration reached ──> emit STIMULUS_ENDED(is_last) ──> LISTENING
+
+From ANY state:
+ ├─ HELLO ──> emit READY ──────────────────────────────────> (stay)
+ ├─ PING  ──> emit PONG ───────────────────────────────────> (stay)
+ ├─ ABORT ──> discard schedule ──> emit ABORTED ───────────> LISTENING
+ └─ any other command invalid here ──> emit ERROR ─────────> (stay)
 ```
+
+`HELLO`, `PING` and `ABORT` are valid in **every** state, not only where a
+per-state row would put them. `ABORT` in particular **discards** the remaining
+playback schedule rather than pausing it, so no `STIMULUS_ENDED` can follow an
+`ABORTED` — that would tell the PC a trial completed which the researcher
+actually stopped. A command that is invalid in the current state produces an
+`ERROR` event and leaves playback untouched; it never changes state.
 
 Playback is a loop of short sleeps checked against a milestone schedule, never a
 single monolithic `sleep(duration)`, so `ABORT` is responsive within 50 ms.
@@ -550,10 +562,9 @@ rediscovered.
   and `tick()` take the current time and return events with an explicit
   `due_at`. Keep it that way — it is what makes the abort path testable without
   racing a timer.
-- `ABORT` is accepted in **every** state, not only while `PLAYING` as the
-  diagram draws it, and it **discards** the remaining schedule rather than
-  pausing it. A `STIMULUS_ENDED` after `ABORTED` would tell the PC that a trial
-  completed which the researcher actually stopped.
+- `ABORT` is accepted in **every** state and **discards** the remaining
+  schedule rather than pausing it. A `STIMULUS_ENDED` after `ABORTED` would
+  tell the PC that a trial completed which the researcher actually stopped.
 - Commands invalid in the current state get an `ERROR` event and leave playback
   untouched. `HELLO`, `PING` and `ABORT` are always valid.
 - `ErrorCode` is the simulator's own vocabulary. CLAUDE.md leaves `code` free;
