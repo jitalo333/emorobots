@@ -63,8 +63,6 @@ logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = 1
 
-_EMPTY_PAYLOAD: Mapping[str, Any] = MappingProxyType({})
-
 
 class MessageKind(StrEnum):
     """The ``kind`` envelope field."""
@@ -128,7 +126,10 @@ class BaseMessage:
     sender: str
     sender_time: float
     in_reply_to: str | None = None
-    payload: Mapping[str, Any] = _EMPTY_PAYLOAD
+    # default_factory, not a shared MappingProxyType constant: Python 3.11's
+    # dataclasses rejects an unhashable default, and a mapping proxy is
+    # unhashable. __post_init__ wraps whatever arrives here anyway.
+    payload: Mapping[str, Any] = field(default_factory=dict)
     v: int = PROTOCOL_VERSION
 
     def __post_init__(self) -> None:
