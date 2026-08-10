@@ -1,0 +1,43 @@
+# Robot simulator playlist: what each stimulus is, how long it lasts, and how
+# its milestones are generated.
+#
+# Read only by the robot simulator (src/emorobots/robot/playlist.py). The PC
+# side never sees this file, and must never assume anything in it. In
+# particular the PC cannot know how many milestones a trial will produce, which
+# is exactly what `milestones.count_range` below exists to exercise.
+
+# Seed for milestone generation. The same seed always produces the same
+# schedule for every trial, independent of the order trials are played in.
+# --seed on the command line overrides this.
+seed: 20260809
+
+robot_id: sim-01
+
+# How long the robot "takes" to put an instruction on screen, between receiving
+# SHOW_INSTRUCTION and emitting INSTRUCTION_SHOWN.
+instruction_delay_s: 0.6
+
+milestones:
+  # Inclusive [min, max] number of milestones per trial, drawn at random.
+  # The minimum MUST be 0: a trial that emits no milestones at all is a real
+  # case the PC has to handle, and if this range never produced zero the PC
+  # could quietly grow a dependency on milestones always arriving.
+  count_range: [0, 3]
+
+  # Opaque strings. The PC logs these verbatim and never parses them, so they
+  # can be anything the robot team finds useful.
+  names:
+    - gaze_shift
+    - left_arm_raise
+    - right_arm_raise
+    - head_tilt
+    - torso_lean
+    - expression_peak
+
+trials:
+  - id: joy_01
+    duration_s: 6.0
+  - id: sadness_01
+    duration_s: 5.0
+  - id: anger_01
+    duration_s: 8.0

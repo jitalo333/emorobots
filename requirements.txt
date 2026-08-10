@@ -13,6 +13,11 @@
 # core/transport/ is standard library only: socket, json, queue, threading,
 # select. Nothing to install.
 
+# --- robot simulator (P1) ---------------------------------------------------
+# Reads config/playlist.yaml. Only robot/playlist.py imports it; core/ stays
+# dependency-free, and a test enforces that.
+PyYAML==6.0.3
+
 # --- LSL & acquisition (P3) -------------------------------------------------
 # pylsl is exercised now: core/clock.py resolves local_clock() through it, and
 # tests/test_clock.py asserts against the real library, not a fake module.
@@ -36,3 +41,5 @@ pyqtgraph==0.14.0
 pytest==9.1.1
 ruff==0.16.2
 mypy==2.3.0
+# Stubs for PyYAML, needed only to keep `mypy --strict` clean.
+types-PyYAML==6.0.12.20260724
