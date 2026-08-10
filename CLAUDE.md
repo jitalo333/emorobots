@@ -19,6 +19,33 @@ architecture:
 - `test_eeg1.py` — XDF loading, completeness report, marker-locked epoching.
 - `record_and_plot.py` — end-to-end demo tying the two together.
 
+## Development environment
+
+All work runs in the **`emorobots` Conda environment, Python 3.11.15**:
+
+```
+conda activate emorobots
+```
+
+In a non-interactive shell `conda activate` silently does nothing and `python`
+still resolves to the system Python 3.13. Invoke the environment's interpreter
+by full path instead:
+
+```
+C:\Users\alonso.valderrama.ex\AppData\Local\miniconda3\envs\emorobots\python.exe
+```
+
+**Python 3.11 is the contract, not merely what happens to be installed.** Newer
+interpreters are more permissive and will hide real failures: P0's suite passed
+completely on 3.13 while `core/messages.py` could not be imported at all on
+3.11, because 3.11's `dataclasses` rejects an unhashable default and 3.13 does
+not. Run `pytest`, `ruff` and `mypy` in this environment before calling a phase
+done.
+
+`pytest` is configured with `pythonpath = ["src", "tests"]`, so the suite runs
+from a clone with no editable install, and test modules can import
+`tests/helpers.py` directly.
+
 ## Hard requirements
 
 1. **Two independent processes.** `experiment_runner` and `robot_simulator` are
@@ -30,7 +57,10 @@ architecture:
    experiment lives in a single declarative transition table.
 3. **Strict dependency direction.** `core/` imports nothing from `experiment/`,
    `ui/`, `robot/`, or `acquisition/`. Enforce this. Call it out if a task would
-   violate it.
+   violate it. `tests/test_architecture.py` checks it mechanically by parsing
+   every `core/` module's imports, along with the rule that `core/` must import
+   no third-party package at module level. Extend that test rather than
+   replacing it.
 4. **All code in English** — identifiers, comments, docstrings, log messages,
    error strings, CLI help, GUI labels. No exceptions, regardless of the language
    of the conversation.
@@ -130,6 +160,7 @@ Events (robot → PC):
 | `BLANK_SHOWN` | `{}` |
 | `ABORTED` | `{reason}` |
 | `ERROR` | `{code, message}` |
+| `PONG` | `{ping_id}` |
 
 Rules:
 
@@ -243,6 +274,11 @@ emorobots/
 │   └── inspect_session.py
 └── tests/
 ```
+
+That is the target. What exists today is `core/` (clock, messages, transport),
+`robot/` (playlist, behavior, simulator), `scripts/run_robot_sim.py`,
+`scripts/poke_robot.py`, `config/playlist.yaml`, and `tests/`, which also holds
+`helpers.py` for shared test utilities. Everything else arrives with its phase.
 
 ## Concurrency model
 
@@ -447,6 +483,87 @@ Assert on *expected* streams by name, never merely that some file is growing.
 - **Never silently take `by_type["EEG"][0]`.** If more than one EEG or marker
   stream is present, require an explicit name and raise otherwise.
 
+## What P0 and P1 pinned down
+
+Decisions taken while building the protocol layer, the transports and the robot
+simulator. They are settled; the reasoning is recorded so it does not have to be
+rediscovered.
+
+### `core/clock.py`
+
+- `get_clock()` resolves once per process and caches. A session must not be able
+  to change time domain halfway through.
+- `clock_source()` returns the string that goes into `session_metadata.json`.
+  Read it there rather than assuming LSL.
+- There is deliberately **no** "disable LSL" switch. Tests reach the fallback by
+  binding `sys.modules["pylsl"] = None`, which is the same condition the
+  production code reacts to, and reach the LSL branch by injecting a fake
+  module. One further test runs against the real installed `pylsl`.
+
+### `core/messages.py`
+
+- Two distinct failure modes. A structurally broken line raises
+  `MessageDecodeError` and the transport logs and drops it. A well-formed
+  envelope with an unrecognised `kind`, `name`, or `v` returns `UnknownMessage`
+  and **never** raises.
+- An envelope with `v != 1` therefore decodes to `UnknownMessage`, not to a
+  `Command` or `Event`: a future envelope cannot be assumed to mean what a v1
+  envelope means. The loud failure is `verify_protocol_version()` on the
+  `READY` payload, which is where a version mismatch gets a clear message.
+- `payload` is a read-only `MappingProxyType`; the type crossing module
+  boundaries is the message, never a bare dict. Its dataclass default must stay
+  `field(default_factory=dict)` — a shared `MappingProxyType` constant is
+  unhashable and Python 3.11 rejects it at class-definition time.
+- `MessageFactory.now` has no default. Every `sender_time` must be traceable to
+  a clock somebody chose.
+
+### `core/transport/`
+
+- `MessageReceiver` is the **only** thing that constructs a `Stamped`. Its
+  `feed()` takes raw bytes and reads the clock on its first statement, so a
+  message does not exist until after its arrival stamp is taken. Backends hand
+  it bytes; they never see an unstamped message. Do not add another
+  construction path.
+- **Arrival stamps are monotonically non-decreasing, not strictly increasing.**
+  One `recv()` can carry several lines, and every message in that chunk shares
+  the chunk's timestamp. Any code that assumes strictly increasing marker times
+  will be wrong on bursty traffic.
+- One receiver per connection but a shared, long-lived sink queue: a client
+  whose server disappears keeps every message it had already received. The
+  partial line left by a dead connection is discarded, never spliced onto the
+  next one — splicing would fabricate a syntactically valid message, the worst
+  possible outcome for an event log.
+- The server accepts one client at a time and lets a new connection replace the
+  current one, so a runner killed without closing its socket cannot lock out its
+  own restart. Two *live* clients would thrash; that is a misconfiguration, and
+  every eviction logs a warning.
+- `send()` raises `NotConnectedError` when there is no peer. Callers decide
+  whether to retry.
+
+### `robot/`
+
+- `behavior.py` is pure logic: no socket, no thread, no sleep. `on_message()`
+  and `tick()` take the current time and return events with an explicit
+  `due_at`. Keep it that way — it is what makes the abort path testable without
+  racing a timer.
+- `ABORT` is accepted in **every** state, not only while `PLAYING` as the
+  diagram draws it, and it **discards** the remaining schedule rather than
+  pausing it. A `STIMULUS_ENDED` after `ABORTED` would tell the PC that a trial
+  completed which the researcher actually stopped.
+- Commands invalid in the current state get an `ERROR` event and leave playback
+  untouched. `HELLO`, `PING` and `ABORT` are always valid.
+- `ErrorCode` is the simulator's own vocabulary. CLAUDE.md leaves `code` free;
+  the PC logs it and must not branch on it.
+- `milestones.count_range` in the playlist must start at 0, enforced at load
+  time. Milestone schedules for every trial are generated up front from the
+  seed, so a trial looks the same regardless of the order trials were played in.
+- Simulated latency is applied by **queueing** outbound events until they are
+  due, never by sleeping — sleeping would block the loop that has to notice
+  `ABORT`. Send order is forced monotonic because TCP does not reorder.
+  `--drop-rate` never drops `READY` or `ABORTED`.
+- The playback tick is 20 ms, so milestone offsets are accurate to about one
+  tick and an abort is acknowledged well inside the 50 ms budget.
+
 ## Coding standards
 
 - Python 3.11+, `from __future__ import annotations`, type hints on all public
@@ -456,7 +573,9 @@ Assert on *expected* streams by name, never merely that some file is growing.
   boundaries.
 - `logging` everywhere; bare `print` only in CLI entry points.
 - Every module has a docstring stating its role and its dependency constraints.
-- `ruff` and `mypy` clean.
+- `ruff` and `mypy --strict` clean. `prototypes/` is excluded from both: those
+  four scripts are kept verbatim as the refactor reference, so linting them
+  produces only noise about code being replaced.
 - `pytest`. Every `core/` module has unit tests. One end-to-end integration test
   over `LoopbackTransport` asserting the full event sequence against a golden file.
 - No `time.sleep()` in library code — only in the simulator playback loop and CLI
@@ -498,22 +617,35 @@ Assert on *expected* streams by name, never merely that some file is growing.
 
 ## Phase plan
 
-| Phase | Deliverable | Needs hardware |
-|---|---|---|
-| P0 | `core/messages.py`, `core/clock.py`, `core/transport/` (tcp + loopback), tests | No |
-| P1 | `robot/` + `scripts/run_robot_sim.py` + `scripts/poke_robot.py` | No |
-| P2 | `core/state_machine.py`, `core/event_log.py`, `experiment/`, headless runner, integration test | No |
-| P3 | `acquisition/` refactor + `recorder_service.py` + `inspect_session.py` | Yes (LSL) |
-| P4 | `ui/` on PySide6 + `inputs/` | Yes |
-| P5 | Soft-timeout warnings, abort path, reconnection, RTT logging, README + `docs/protocol.md` | Partial |
-| P6 | Swap simulator for the real robot | Yes |
+| Phase | Deliverable | Needs hardware | Status |
+|---|---|---|---|
+| P0 | `core/messages.py`, `core/clock.py`, `core/transport/` (tcp + loopback), tests | No | **Done** |
+| P1 | `robot/` + `scripts/run_robot_sim.py` + `scripts/poke_robot.py` | No | **Done** |
+| P2 | `core/state_machine.py`, `core/event_log.py`, `experiment/`, headless runner, integration test | No | Next |
+| P3 | `acquisition/` refactor + `recorder_service.py` + `inspect_session.py` | Yes (LSL) | |
+| P4 | `ui/` on PySide6 + `inputs/` | Yes | |
+| P5 | Soft-timeout warnings, abort path, reconnection, RTT logging, README + `docs/protocol.md` | Partial | |
+| P6 | Swap simulator for the real robot | Yes | |
 
-## First task
+## Next task
 
-Read the four scripts in `prototypes/` and report:
+**P2.** The FSM engine, the event log, and a headless runner that plays a whole
+session against the simulator.
 
-1. what you plan to keep essentially verbatim,
-2. what you plan to refactor and why,
-3. any problem you see in the architecture above.
+Things this phase must respect, beyond the general rules above:
 
-Do not write code yet.
+- The FSM engine in `core/state_machine.py` encodes nothing about this
+  experiment. The concrete experiment is a declarative transition table in
+  `experiment/protocol_def.py`.
+- The FSM runs single-threaded and never blocks. It consumes `Stamped` items
+  from the shared queue; it does not call into acquisition synchronously.
+- Thread the arrival timestamp through to the event log. Never recompute
+  `local_clock()` at write time, and remember that stamps are non-decreasing
+  rather than strictly increasing.
+- Timeouts are soft: `warn_after_s` emits `STATE_WAIT_WARNING` and keeps
+  waiting. A timeout never changes state.
+- `config/experiment.yaml` and `config/transport.yaml` do not exist yet; P2
+  creates them. Only `config/playlist.yaml` is present, and it belongs to the
+  robot.
+- The integration test runs over `LoopbackTransport` and asserts the full event
+  sequence against a golden file.
