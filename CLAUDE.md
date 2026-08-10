@@ -74,6 +74,23 @@ from a clone with no editable install, and test modules can import
    `pylsl.local_clock()` in the receiving thread, before being queued — never
    after the state machine dequeues it.
 
+   Arrival stamps are monotonically **non-decreasing, not strictly
+   increasing**. One `recv()` can carry several complete lines, and every
+   message in that chunk shares the chunk's stamp; the same holds for anything
+   else that enqueues a burst. Two events with identical timestamps are normal
+   traffic, not a bug and not a duplicate. Therefore:
+
+   - **Never deduplicate events or markers by timestamp**, anywhere,
+     regardless of how convincing a same-stamp pair looks. Identity is the
+     message `id`, not the time.
+   - **Any time-ordering must use a stable sort**, so equal stamps preserve
+     arrival order. An unstable sort would silently reorder a burst, and the
+     resulting event log would be wrong in a way nothing detects.
+
+   This first bites in **P3**, where `inspect_session.py` compares the event
+   count in `events.jsonl` against the marker count in the XDF. A burst of
+   same-stamp markers must reconcile as N events, not as one.
+
 ## Resolved design decisions
 
 These are settled. Do not re-litigate them; ask only if a task makes one
@@ -566,10 +583,10 @@ rediscovered.
   message does not exist until after its arrival stamp is taken. Backends hand
   it bytes; they never see an unstamped message. Do not add another
   construction path.
-- **Arrival stamps are monotonically non-decreasing, not strictly increasing.**
-  One `recv()` can carry several lines, and every message in that chunk shares
-  the chunk's timestamp. Any code that assumes strictly increasing marker times
-  will be wrong on bursty traffic.
+- **Arrival stamps are monotonically non-decreasing, not strictly increasing** —
+  one `recv()` can carry several lines, which all share the chunk's stamp. This
+  is where that property originates; requirement 6 states what downstream code
+  owes it.
 - One receiver per connection but a shared, long-lived sink queue: a client
   whose server disappears keeps every message it had already received. The
   partial line left by a dead connection is discarded, never spliced onto the
