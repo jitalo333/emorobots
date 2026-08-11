@@ -1,0 +1,26 @@
+# How the runner reaches the robot.
+#
+# The robot is the SERVER and the runner is the CLIENT, whether the robot is
+# the simulator or the real thing. The runner reconnects on its own for its
+# whole lifetime, so restarting the robot mid-setup costs nothing.
+#
+# Read by src/emorobots/experiment/config.py.
+
+# tcp | loopback.
+#
+# `loopback` is in-process and exists for tests: it wires two endpoints
+# together inside one Python process, through the real encode/decode path. The
+# command-line runner refuses it, because a command-line session needs a robot
+# on the other end of a socket.
+backend: tcp
+
+# 127.0.0.1 keeps the session on this machine. Point this at the robot's
+# address when it runs elsewhere; the robot must then listen on 0.0.0.0.
+host: 127.0.0.1
+port: 45123
+
+# How long to wait for the first connection before giving up with a message
+# telling the researcher to start the simulator. Unlike the soft timeouts in
+# experiment.yaml, this one is a hard failure: nothing has started yet, so
+# there is no recording to protect.
+connect_timeout_s: 10.0

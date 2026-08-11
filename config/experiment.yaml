@@ -1,0 +1,90 @@
+# The PC side of one experiment: how many trials to expect, how long to wait
+# before warning, which keys mean what, and where the files go.
+#
+# Read by src/emorobots/experiment/config.py, which freezes every value into a
+# dataclass at startup. No dict from this file reaches the state machine.
+#
+# The robot's own configuration is config/playlist.yaml, and the PC never reads
+# it. In particular the PC does not know, and must not assume, how many
+# milestones a trial will emit.
+
+subject_id: pilot00
+
+# What this runner expects. The robot is authoritative on `is_last`; a
+# disagreement is logged as TRIAL_COUNT_MISMATCH and the robot wins. The
+# session is never aborted over a bookkeeping difference.
+expected_trial_count: 3
+
+# Opaque identifier passed to the robot in SHOW_INSTRUCTION. The robot decides
+# what to display.
+instruction_id: welcome_v1
+
+# The stall alarm for STIMULUS_RUNNING. That state is a pure listening state —
+# milestones do not reset anything — so the only sensible bound on it is how
+# long a stimulus is expected to take. Set this above the longest stimulus in
+# the robot's playlist, with margin.
+max_expected_stimulus_duration_s: 30.0
+
+# Soft timeouts. When one of these elapses the runner emits STATE_WAIT_WARNING
+# to the event log and the marker stream, turns the status panel red, and KEEPS
+# WAITING. The state does not change, the recording does not stop, and there is
+# no automatic recovery — the researcher decides whether to abort. A stalled
+# trial is recoverable in analysis; a truncated recording is not.
+#
+# Every key must name a real state, and STIMULUS_RUNNING must not appear here:
+# its threshold comes from max_expected_stimulus_duration_s above. Both are
+# checked at startup.
+warn_after_s:
+  AWAITING_INSTRUCTION_ACK: 5.0
+  AWAITING_SUBJECT_READY: 120.0
+  STARTING_RECORDING: 15.0
+  AWAITING_STIMULUS_START: 5.0
+  AWAITING_RATING: 120.0
+  INTER_TRIAL: 300.0
+  FINISHING: 30.0
+  ABORTING: 15.0
+
+keys:
+  subject:
+    # The subject's keypad and the researcher's keyboard are indistinguishable
+    # to the OS, but Qt reports KeypadModifier on numeric-keypad keys. Requiring
+    # it is the whole of the device separation, and it costs no dependency.
+    require_keypad_modifier: true
+    valences:
+      numpad_1: negative
+      numpad_2: neutral
+      numpad_3: positive
+  researcher:
+    # SPACE and ESC have no keypad variant, so they cannot be produced by the
+    # subject's keypad.
+    advance: SPACE
+    abort: ESC
+    # ESC must be pressed twice inside this window to abort. A single press
+    # shows a confirmation banner that clears when the window expires.
+    abort_double_press_s: 2.0
+
+output:
+  # MUST NOT CONTAIN WHITESPACE. LabRecorder's remote-control `filename`
+  # command is plain text split on whitespace, so a path with a space in it is
+  # silently truncated and the recording is written somewhere else. Checked at
+  # startup.
+  root: data/sessions
+  events_jsonl: events.jsonl
+  events_csv: events.csv
+  metadata: session_metadata.json
+  runner_log: runner.log
+
+# How long to wait for READY after sending HELLO before giving up. This one is
+# a hard failure, unlike everything in warn_after_s: a session that never
+# handshook has not started, so there is nothing to lose by refusing it.
+handshake_timeout_s: 10.0
+
+# Drain-loop period. The Qt build in P4 runs the same loop on a QTimer of this
+# length, so it bounds how late a key press or an inbound event is noticed.
+loop_tick_s: 0.005
+
+# After the session reaches DONE, keep draining this long so a late ABORTED
+# from the robot is still recorded as a delayed confirmation. Its arrival is
+# never a precondition and its absence is never a failure; this window
+# expiring is a normal outcome.
+post_session_drain_s: 2.0
