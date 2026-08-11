@@ -310,6 +310,7 @@ emorobots/
 │   │   └── qt_key_source.py
 │   ├── acquisition/
 │   │   ├── lsl_discovery.py
+│   │   ├── marker_outlet.py
 │   │   ├── labrecorder.py
 │   │   ├── xdf_io.py
 │   │   └── recorder_service.py
@@ -319,6 +320,7 @@ emorobots/
 │   │   ├── event_console.py
 │   │   └── main_window.py
 │   ├── experiment/
+│   │   ├── config.py
 │   │   ├── protocol_def.py
 │   │   ├── actions.py
 │   │   └── runner.py
@@ -334,10 +336,11 @@ emorobots/
 └── tests/
 ```
 
-That is the target. What exists today is `core/` (clock, messages, transport),
-`robot/` (playlist, behavior, simulator), `scripts/run_robot_sim.py`,
-`scripts/poke_robot.py`, `config/playlist.yaml`, and `tests/`, which also holds
-`helpers.py` for shared test utilities. Everything else arrives with its phase.
+That is the target. What exists today is all of `core/`, all of `experiment/`,
+`robot/`, all four scripts except `inspect_session.py`, all three config files,
+and `tests/`, which also holds `helpers.py` for shared test utilities and
+`golden/` for golden files. `acquisition/`, `ui/` and `inputs/` arrive with
+their phases.
 
 ## Concurrency model
 
@@ -544,9 +547,9 @@ Assert on *expected* streams by name, never merely that some file is growing.
 
 ## Invariants established by earlier phases
 
-Rules that came out of building the protocol layer, the transports and the robot
-simulator, and that **later code could still violate**. They are settled; do not
-re-litigate them.
+Rules that came out of building the protocol layer, the transports, the robot
+simulator, the FSM engine and the event log, and that **later code could still
+violate**. They are settled; do not re-litigate them.
 
 Only that kind of rule belongs here. Why each was chosen, what was tried first,
 and workarounds already frozen into the code and its tests live in
@@ -626,6 +629,101 @@ this file a specification rather than a changelog.
 - The playback tick is 20 ms, so milestone offsets are accurate to about one
   tick and an abort is acknowledged well inside the 50 ms budget.
 
+### `core/markers.py`
+
+- The `e` field is the event name **verbatim**. There is deliberately no
+  second, shorter marker vocabulary: `events.jsonl` and the XDF must share one
+  name set, or reconciling them needs a mapping, and a mapping can be wrong.
+- Filter markers with `MarkerCodec.matches()` on decoded fields. Never by
+  prefix — `startswith("STIMULUS_STARTED")` also matches a future
+  `STIMULUS_STARTED_LATE`.
+- Standard library only, and no import from anywhere else in the package. The
+  live `pylsl.StreamOutlet` implementation of `MarkerSink` belongs to
+  `acquisition/` and is injected.
+
+### `core/event_bus.py`
+
+- `publish_message()` copies `Stamped.received_at` verbatim and **reads no
+  clock**. Routing through the bus can never move a message's timestamp,
+  however long the FSM took to drain.
+- `publish_signal()` takes `at` keyword-only with **no default**. Key presses
+  and recorder callbacks are stamped in the thread that observed them. P4's
+  `inputs/` must read the clock in the Qt handler, not let the FSM stamp a key
+  at dequeue time.
+- `drain()` returns publication order and **never sorts**. Equal stamps are
+  ordinary traffic, so sorting by time here would be licence to reorder a burst.
+
+### `core/state_machine.py`
+
+- **No code path may change state because time passed.** `check_wait_warning()`
+  can only report, and emits at most one warning per state entry. There is no
+  timeout trigger in any table, and none may be added.
+- `target=None` is an *internal* transition: the action runs, entry and exit
+  actions do not fire, and the dwell timer is not restarted.
+- A **targeted** `ANY_STATE` row skips terminal states; an **internal** one does
+  not. That asymmetry is what lets a late confirmation still be recorded after
+  the session is over while a global `ABORT` cannot re-enter a finished machine.
+- Resolution order is specific rows before global ones, each in declaration
+  order. A state overrides a global rule by listing its own.
+- `entered_at` is set from the arrival's own stamp, never from a fresh clock
+  reading.
+- `entry_count` is the key for "have I already reacted to being in this state?".
+  **A timestamp is not**, because two entries can share one.
+- `to_mermaid()` reads the table the session runs, so a published figure cannot
+  drift from the machine. Generate it, do not draw it.
+
+### `core/event_log.py`
+
+- `EventRecorder.record()` **reads no clock**. It writes the `at` it was given
+  and hands that same value to the marker sink, so the marker and the log line
+  describe one instant by construction. `record(at=)` and
+  `MarkerSink.emit(timestamp=)` are keyword-only with no default, so forgetting
+  one is a `TypeError` and not a silent bias.
+- `seq` is the row's identity and its order. The timestamp is neither. Never
+  deduplicate or sort by `at`.
+- `count` is what P3 reconciles against the XDF's marker count. They must agree
+  exactly, including across a same-stamp burst.
+
+### Timestamps within one dispatch
+
+Every record written while handling one arrival carries **that arrival's**
+`received_at`, including records for commands sent in response. A fresh clock
+reading taken mid-dispatch — a command's `sender_time` — goes in `origin_time`,
+never in `at`.
+
+The reason is the marker stream, not tidiness. Stamping a command with its own
+send time puts it *after* the `STATE_CHANGED` written moments later at the
+arrival's stamp, so the marker stream steps backwards by microseconds. The XDF
+records that without complaint and no analysis can detect it. See
+[docs/decisions.md](docs/decisions.md).
+
+### `experiment/`
+
+- The experiment lives in `protocol_def.py`'s table and nowhere else. Anything
+  the FSM engine, the transport, the event log or the GUI would have to learn
+  about this study belongs in the table instead.
+- `STIMULUS_MILESTONE` is an internal row with **no action and no guard**. Do
+  not add one. Do not parse `milestone_name`, count milestones, validate them
+  against an expected set, or reset a timer with one.
+- `ABORTING → DONE` fires on the recorder's `RECORDING_STOPPED` only. The
+  robot's `ABORTED` is an internal row valid in every state including `DONE`;
+  it records a delayed confirmation and is never a precondition.
+- Confirmations nothing waits on (`BLANK_SHOWN`, `PONG`, `ERROR`, a repeat
+  `READY`) are **global** internal rows. Tying one to the state that provoked it
+  makes it an unhandled event whenever the researcher advances faster than the
+  robot replies.
+- `warn_after_s` keys must name real states, checked at startup.
+  `STIMULUS_RUNNING` must not appear there: its threshold comes from
+  `max_expected_stimulus_duration_s`.
+- `RecorderPort.request_start` / `request_stop` never block and never confirm.
+  They post `RECORDING_*` back onto the bus.
+- `experiment/` imports nothing from `robot/`, `ui/` or `acquisition/`;
+  `tests/test_architecture.py` checks it. The PC's model of a session comes from
+  the wire protocol, never from the simulator's playlist.
+- `handshake_timeout_s` and `transport.connect_timeout_s` are the **only** hard
+  timeouts in the system. Nothing has started when they expire, so there is no
+  recording to protect. Everything in `warn_after_s` is soft.
+
 ## Coding standards
 
 - Python 3.11+, `from __future__ import annotations`, type hints on all public
@@ -642,6 +740,22 @@ this file a specification rather than a changelog.
   over `LoopbackTransport` asserting the full event sequence against a golden file.
 - No `time.sleep()` in library code — only in the simulator playback loop and CLI
   entry points.
+
+### Golden files compare names, order and payloads only
+
+**Never an absolute timestamp, never a duration, never an elapsed time.** Those
+are nondeterministic, a golden file carrying them would be flaky, and a flaky
+integration test gets disabled — which is worse than not having one at all.
+The same goes for message ids and anything else generated per run.
+
+Timing is asserted **separately, as invariants rather than as recorded
+values**: arrival order, non-decreasing stamps, `seq` with no gaps, and each
+marker's timestamp equalling its event's. No such assertion may require two
+events to have *distinct* timestamps, because arrival stamps are non-decreasing
+and a burst delivered in one chunk legitimately shares one.
+
+This applies to every golden file added from here on, not only to
+`tests/golden/session_three_trials.json`.
 
 ## Working style
 
@@ -692,31 +806,59 @@ this file a specification rather than a changelog.
 |---|---|---|---|
 | P0 | `core/messages.py`, `core/clock.py`, `core/transport/` (tcp + loopback), tests | No | **Done** |
 | P1 | `robot/` + `scripts/run_robot_sim.py` + `scripts/poke_robot.py` | No | **Done** |
-| P2 | `core/state_machine.py`, `core/event_log.py`, `experiment/`, headless runner, integration test | No | Next |
-| P3 | `acquisition/` refactor + `recorder_service.py` + `inspect_session.py` | Yes (LSL) | |
+| P2 | `core/state_machine.py`, `core/event_bus.py`, `core/event_log.py`, `core/markers.py`, `experiment/` (config, protocol_def, actions, headless runner), `config/experiment.yaml`, `config/transport.yaml`, integration test | No | **Done** |
+| P3a | `acquisition/` live marker outlet + `lsl_discovery.py` + `labrecorder.py` + `recorder_service.py` | Yes (LSL) | Next |
+| P3b | `acquisition/xdf_io.py` + `scripts/inspect_session.py` | Yes (LSL) | |
 | P4 | `ui/` on PySide6 + `inputs/` | Yes | |
 | P5 | Soft-timeout warnings, abort path, reconnection, RTT logging, README + `docs/protocol.md` | Partial | |
 | P6 | Swap simulator for the real robot | Yes | |
 
 ## Next task
 
-**P2.** The FSM engine, the event log, and a headless runner that plays a whole
-session against the simulator.
+**P3a.** Make a real recording actually happen: the live LSL marker outlet and
+the LabRecorder-backed recorder, both injected into the runner P2 already built.
+
+The runner needs no structural change. It takes a `MarkerSink` and a
+`RecorderPort` today and uses `NullMarkerSink` / `NullRecorder`; P3a supplies
+the live implementations and wires `--no-lsl` to choose between them.
+
+Deliverables:
+
+- `acquisition/lsl_discovery.py` — resolve EEG and marker streams **by name**.
+  Never silently take `by_type["EEG"][0]`; more than one candidate requires an
+  explicit name and raises otherwise.
+- `acquisition/marker_outlet.py` — the `pylsl.StreamOutlet` implementation of
+  `core.event_log.MarkerSink`. Its `emit()` keeps the keyword-only `timestamp`
+  with no default and passes it straight to `push_sample`; it must never call
+  `local_clock()` itself. `close()` must leave a usable object that raises a
+  clear "outlet is closed" error rather than `AttributeError`.
+- `acquisition/labrecorder.py` — the RCS client, refactored from
+  `prototypes/labrecorder_rcs.py`. It is a **second, unrelated protocol**:
+  newline-delimited plain text, no envelope, no acknowledgement, PC as client.
+  It must never be routed through `core/transport/`.
+- `acquisition/recorder_service.py` — the recorder worker thread, implementing
+  `experiment.actions.RecorderPort`. Every blocking, hardware-facing call lives
+  on that thread; `request_start` / `request_stop` return immediately and post
+  timestamped `RECORDING_CONFIRMED` / `RECORDING_FAILED` / `RECORDING_STOPPED` /
+  `RECORDING_STALLED` onto the event bus. `NullRecorder` moves here from
+  `experiment/runner.py`.
 
 Things this phase must respect, beyond the general rules above:
 
-- The FSM engine in `core/state_machine.py` encodes nothing about this
-  experiment. The concrete experiment is a declarative transition table in
-  `experiment/protocol_def.py`.
-- The FSM runs single-threaded and never blocks. It consumes `Stamped` items
-  from the shared queue; it does not call into acquisition synchronously.
-- Thread the arrival timestamp through to the event log. Never recompute
-  `local_clock()` at write time, and remember that stamps are non-decreasing
-  rather than strictly increasing.
-- Timeouts are soft: `warn_after_s` emits `STATE_WAIT_WARNING` and keeps
-  waiting. A timeout never changes state.
-- `config/experiment.yaml` and `config/transport.yaml` do not exist yet; P2
-  creates them. Only `config/playlist.yaml` is present, and it belongs to the
-  robot.
-- The integration test runs over `LoopbackTransport` and asserts the full event
-  sequence against a golden file.
+- **The marker-stream verification sequence is the point of the phase.** Create
+  the outlet, confirm it resolves via `resolve_byprop`, `update_streams`,
+  `select_all`, then `wait_for_consumer()` on the outlet. Fail loudly and
+  refuse to start if the resolve or the consumer check does not succeed. Do not
+  warn and continue. See "Verify the marker stream is actually being recorded".
+- `wait_until_recording` gives the file-existence wait and the growth wait their
+  own timeouts, and asserts on *expected streams by name*.
+- Teardown always goes through `stop()` and a confirmed flush, on the exception
+  path too. Never `terminate()` a recorder process that has not flushed.
+- Nothing in `acquisition/` may be called synchronously from the FSM thread.
+- `RECORDING_FAILED` and `RECORDING_STALLED` are currently internal rows that
+  log and keep waiting, because with only advance and abort there is no
+  recovery state. Now that a real recorder can raise them, confirm that is
+  still the behaviour you want before changing it — and if it changes, it
+  changes in `protocol_def.py`, not in the engine.
+- The clock is untouched by any of this. `--no-lsl` disables outlets and
+  recording, never `local_clock()`.

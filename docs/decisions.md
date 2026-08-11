@@ -64,3 +64,124 @@ failure, because the file looks correct in every editor that hides the BOM.
 
 Each line is therefore `lstrip`ped of the BOM character before dispatch. Anything
 else in this repository that reads a piped command script should do the same.
+
+## P2 — FSM engine, event log, markers, the experiment table, headless runner
+
+### The marker stream stepped backwards, and the integration test caught it
+
+The first version stamped a `COMMAND_SENT` record with the command's own
+`sender_time` — a real reading taken by `MessageFactory` when the command was
+built, which looked like exactly the right answer. Every other record produced
+while handling an arrival carried that arrival's `received_at`.
+
+Those two rules are incompatible. Handling `RECORDING_CONFIRMED` builds and
+sends `START_STIMULUS` inside the transition action, then the engine reports the
+transition and the journal writes `STATE_CHANGED` — at the arrival's stamp,
+which is *earlier* than the reading the command just took. The log, and
+therefore the marker stream, went:
+
+```
+RECORDING_CONFIRMED   t
+START_STIMULUS        t + ε      <- fresh reading
+STATE_CHANGED         t          <- carried stamp: backwards
+```
+
+`test_arrival_stamps_are_non_decreasing` failed on the first full-session run.
+
+The fix is the rule now in CLAUDE.md under "Timestamps within one dispatch":
+`at` is the *causal* instant — the arrival being handled — for every record in
+a dispatch, and the command's own `sender_time` is preserved in `origin_time`.
+Nothing is lost from the file and the time axis is monotonic.
+
+Two alternatives were considered and rejected:
+
+- **Reorder the records** so `STATE_CHANGED` is written before the transition
+  action. It fixes this instance and not the class: `begin_abort` sends `ABORT`
+  and then records `SESSION_ABORTED` at the arrival stamp, which inverts the
+  same way, and reordering *that* would say the session was marked aborted
+  before the abort was sent.
+- **Weaken the assertion** to cover inbound arrivals only. Rejected because
+  what the assertion actually protects is the marker stream. `pylsl` accepts
+  out-of-order `push_sample` timestamps without complaint, LabRecorder writes
+  them into the XDF, and no later analysis can detect it — the same class of
+  silent wrongness that makes marker emission single-writer in the first place.
+
+The sub-millisecond "inaccuracy" this introduces is not one. The command is a
+consequence of the arrival, both happen in the same pass of the drain loop, and
+placing the consequence at the cause is what makes the marker stream a causal
+record rather than a scheduling artefact.
+
+### `BLANK_SHOWN` had to become a global row
+
+`SHOW_BLANK` is sent on entry to `INTER_TRIAL`, and `BLANK_SHOWN` was originally
+an internal row *on* `INTER_TRIAL`. The first golden run logged
+`UNHANDLED_ARRIVAL` twice.
+
+Nothing waits on `BLANK_SHOWN`, so the researcher can advance before it lands —
+in the headless runner the auto-operator is instantly fast, and a real
+researcher with a finger on SPACE is fast enough. The confirmation then arrives
+in `AWAITING_STIMULUS_START` and matches no row.
+
+Tying an unawaited confirmation to the state that provoked it is the general
+mistake; `PONG`, `ERROR` and a repeat `READY` have the same shape and were
+already global. The generalised rule is in CLAUDE.md under `experiment/`.
+
+`UNHANDLED_ARRIVAL` doing its job here is the argument for keeping it a
+first-class logged event rather than a debug line.
+
+### The marker vocabulary is not abbreviated
+
+CLAUDE.md illustrates markers as `{"e":"STIM_START","t":3}`, which reads as two
+abbreviations: a short event name and short field keys. `core/markers.py`
+implements only the first half of that — the `e` key is short, the event name
+and the field names are verbatim.
+
+The reason is P3's `inspect_session.py`, which reconciles the event count in
+`events.jsonl` against the marker count in the XDF. If the two records used
+different name sets, reconciling them would need a mapping table, kept in step
+by hand, that is wrong the first time an event name is added and nobody updates
+it. One vocabulary cannot be out of step with itself. The compactness that
+actually matters — one short JSON object per sample, `separators=(",",":")` —
+is unaffected.
+
+### `ManualClock`, and why `FakeClock` could not test a soft timeout
+
+`FakeClock` advances on every read, which is what makes a stamp taken one step
+too late visible as a wrong *value* rather than merely a wrong ordering. That
+same property makes elapsed time depend on how many times unrelated code
+happened to read the clock, so `warn_after_s` would be crossed by a chatty
+drain loop rather than by the condition under test.
+
+`tests/helpers.py` gained `ManualClock`, which returns the same value until a
+test moves it. Repeated identical readings are deliberate: arrival stamps are
+non-decreasing, so equal stamps have to be a case the code survives, and this
+is the clock that produces them.
+
+The integration test still uses `FakeClock`, with thresholds far enough away
+that no warning can fire; the soft-timeout tests use `ManualClock`.
+
+### The headless operator keys on `entry_count`
+
+`AutoOperator` has to answer once per *entry* into `IDLE`, `INTER_TRIAL`,
+`AWAITING_SUBJECT_READY` and `AWAITING_RATING`, each of which is entered several
+times per session. The obvious keys are both wrong: the state name alone fires
+once and never again, and `(state, entered_at)` can collide, because two entries
+can share a timestamp.
+
+`StateMachine.entry_count` was added for this. It is also the honest general
+answer for anything in P4's `ui/` that needs "is this a new entry?", which is
+why it is an invariant in CLAUDE.md rather than a detail of the runner.
+
+### The recorder port lives in `experiment/`, its implementations do not
+
+P2 needs *something* to satisfy the `STARTING_RECORDING → RECORDING_CONFIRMED`
+edge, and `acquisition/` does not exist until P3. Scaffolding an
+`acquisition/recorder_service.py` a phase early would have been building most of
+P3 to get one method.
+
+Instead `RecorderPort` — the interface, two non-blocking methods — is declared
+in `experiment/actions.py`, where the actions that call it live, and
+`NullRecorder` sits in `experiment/runner.py` as the composition root's stand-in.
+P3a moves `NullRecorder` to `acquisition/recorder_service.py` next to
+`LabRecorderRecorder` and leaves the port where it is. The FSM edge does not
+change in either direction, which is the property that mattered.
