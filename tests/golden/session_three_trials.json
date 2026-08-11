@@ -1,0 +1,544 @@
+[
+  {
+    "name": "SESSION_STARTED",
+    "kind": "local",
+    "source": "pc",
+    "state": "IDLE",
+    "payload": {
+      "session_id": "test-session",
+      "subject_id": "pilot00",
+      "expected_trial_count": 3,
+      "clock_source": "test.FakeClock",
+      "no_lsl": true,
+      "protocol_version": 1
+    }
+  },
+  {
+    "name": "HELLO",
+    "kind": "command",
+    "source": "pc",
+    "state": "IDLE",
+    "payload": {
+      "protocol_version": 1
+    }
+  },
+  {
+    "name": "READY",
+    "kind": "message",
+    "source": "robot",
+    "state": "IDLE",
+    "payload": {
+      "protocol_version": 1,
+      "robot_id": "fake-01"
+    }
+  },
+  {
+    "name": "ADVANCE",
+    "kind": "signal",
+    "source": "researcher",
+    "state": "IDLE",
+    "payload": {}
+  },
+  {
+    "name": "SHOW_INSTRUCTION",
+    "kind": "command",
+    "source": "pc",
+    "state": "IDLE",
+    "payload": {
+      "instruction_id": "welcome_v1"
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "AWAITING_INSTRUCTION_ACK",
+    "payload": {
+      "from": "IDLE",
+      "to": "AWAITING_INSTRUCTION_ACK",
+      "trigger": "ADVANCE"
+    }
+  },
+  {
+    "name": "INSTRUCTION_SHOWN",
+    "kind": "message",
+    "source": "robot",
+    "state": "AWAITING_INSTRUCTION_ACK",
+    "payload": {
+      "instruction_id": "welcome_v1"
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "AWAITING_SUBJECT_READY",
+    "payload": {
+      "from": "AWAITING_INSTRUCTION_ACK",
+      "to": "AWAITING_SUBJECT_READY",
+      "trigger": "INSTRUCTION_SHOWN"
+    }
+  },
+  {
+    "name": "SUBJECT_KEY",
+    "kind": "signal",
+    "source": "subject",
+    "state": "AWAITING_SUBJECT_READY",
+    "payload": {
+      "valence": "positive",
+      "key": "numpad_positive"
+    }
+  },
+  {
+    "name": "SUBJECT_READY",
+    "kind": "local",
+    "source": "subject",
+    "state": "AWAITING_SUBJECT_READY",
+    "payload": {
+      "valence": "positive",
+      "key": "numpad_positive"
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "STARTING_RECORDING",
+    "payload": {
+      "from": "AWAITING_SUBJECT_READY",
+      "to": "STARTING_RECORDING",
+      "trigger": "SUBJECT_KEY"
+    }
+  },
+  {
+    "name": "RECORDING_REQUESTED",
+    "kind": "local",
+    "source": "pc",
+    "state": "STARTING_RECORDING",
+    "payload": {
+      "session_id": "test-session"
+    }
+  },
+  {
+    "name": "RECORDING_CONFIRMED",
+    "kind": "signal",
+    "source": "recorder",
+    "state": "STARTING_RECORDING",
+    "payload": {
+      "session_id": "test-session",
+      "recorder": "null"
+    }
+  },
+  {
+    "name": "START_STIMULUS",
+    "kind": "command",
+    "source": "pc",
+    "state": "STARTING_RECORDING",
+    "payload": {
+      "trial_index": 0
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "AWAITING_STIMULUS_START",
+    "payload": {
+      "from": "STARTING_RECORDING",
+      "to": "AWAITING_STIMULUS_START",
+      "trigger": "RECORDING_CONFIRMED"
+    }
+  },
+  {
+    "name": "STIMULUS_STARTED",
+    "kind": "message",
+    "source": "robot",
+    "state": "AWAITING_STIMULUS_START",
+    "payload": {
+      "trial_index": 0
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "STIMULUS_RUNNING",
+    "payload": {
+      "from": "AWAITING_STIMULUS_START",
+      "to": "STIMULUS_RUNNING",
+      "trigger": "STIMULUS_STARTED"
+    }
+  },
+  {
+    "name": "STIMULUS_ENDED",
+    "kind": "message",
+    "source": "robot",
+    "state": "STIMULUS_RUNNING",
+    "payload": {
+      "trial_index": 0,
+      "is_last": false
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "AWAITING_RATING",
+    "payload": {
+      "from": "STIMULUS_RUNNING",
+      "to": "AWAITING_RATING",
+      "trigger": "STIMULUS_ENDED"
+    }
+  },
+  {
+    "name": "SUBJECT_KEY",
+    "kind": "signal",
+    "source": "subject",
+    "state": "AWAITING_RATING",
+    "payload": {
+      "valence": "neutral",
+      "key": "numpad_neutral"
+    }
+  },
+  {
+    "name": "RATING",
+    "kind": "local",
+    "source": "subject",
+    "state": "AWAITING_RATING",
+    "payload": {
+      "trial_index": 0,
+      "valence": "neutral",
+      "key": "numpad_neutral",
+      "is_last": false
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "INTER_TRIAL",
+    "payload": {
+      "from": "AWAITING_RATING",
+      "to": "INTER_TRIAL",
+      "trigger": "SUBJECT_KEY"
+    }
+  },
+  {
+    "name": "SHOW_BLANK",
+    "kind": "command",
+    "source": "pc",
+    "state": "INTER_TRIAL",
+    "payload": {}
+  },
+  {
+    "name": "ADVANCE",
+    "kind": "signal",
+    "source": "researcher",
+    "state": "INTER_TRIAL",
+    "payload": {}
+  },
+  {
+    "name": "START_STIMULUS",
+    "kind": "command",
+    "source": "pc",
+    "state": "INTER_TRIAL",
+    "payload": {
+      "trial_index": 1
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "AWAITING_STIMULUS_START",
+    "payload": {
+      "from": "INTER_TRIAL",
+      "to": "AWAITING_STIMULUS_START",
+      "trigger": "ADVANCE"
+    }
+  },
+  {
+    "name": "BLANK_SHOWN",
+    "kind": "message",
+    "source": "robot",
+    "state": "AWAITING_STIMULUS_START",
+    "payload": {}
+  },
+  {
+    "name": "STIMULUS_STARTED",
+    "kind": "message",
+    "source": "robot",
+    "state": "AWAITING_STIMULUS_START",
+    "payload": {
+      "trial_index": 1
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "STIMULUS_RUNNING",
+    "payload": {
+      "from": "AWAITING_STIMULUS_START",
+      "to": "STIMULUS_RUNNING",
+      "trigger": "STIMULUS_STARTED"
+    }
+  },
+  {
+    "name": "STIMULUS_MILESTONE",
+    "kind": "message",
+    "source": "robot",
+    "state": "STIMULUS_RUNNING",
+    "payload": {
+      "trial_index": 1,
+      "milestone_name": "gaze_shift"
+    }
+  },
+  {
+    "name": "STIMULUS_MILESTONE",
+    "kind": "message",
+    "source": "robot",
+    "state": "STIMULUS_RUNNING",
+    "payload": {
+      "trial_index": 1,
+      "milestone_name": "left_arm_raise"
+    }
+  },
+  {
+    "name": "STIMULUS_MILESTONE",
+    "kind": "message",
+    "source": "robot",
+    "state": "STIMULUS_RUNNING",
+    "payload": {
+      "trial_index": 1,
+      "milestone_name": "expression_peak"
+    }
+  },
+  {
+    "name": "STIMULUS_ENDED",
+    "kind": "message",
+    "source": "robot",
+    "state": "STIMULUS_RUNNING",
+    "payload": {
+      "trial_index": 1,
+      "is_last": false
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "AWAITING_RATING",
+    "payload": {
+      "from": "STIMULUS_RUNNING",
+      "to": "AWAITING_RATING",
+      "trigger": "STIMULUS_ENDED"
+    }
+  },
+  {
+    "name": "SUBJECT_KEY",
+    "kind": "signal",
+    "source": "subject",
+    "state": "AWAITING_RATING",
+    "payload": {
+      "valence": "negative",
+      "key": "numpad_negative"
+    }
+  },
+  {
+    "name": "RATING",
+    "kind": "local",
+    "source": "subject",
+    "state": "AWAITING_RATING",
+    "payload": {
+      "trial_index": 1,
+      "valence": "negative",
+      "key": "numpad_negative",
+      "is_last": false
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "INTER_TRIAL",
+    "payload": {
+      "from": "AWAITING_RATING",
+      "to": "INTER_TRIAL",
+      "trigger": "SUBJECT_KEY"
+    }
+  },
+  {
+    "name": "SHOW_BLANK",
+    "kind": "command",
+    "source": "pc",
+    "state": "INTER_TRIAL",
+    "payload": {}
+  },
+  {
+    "name": "ADVANCE",
+    "kind": "signal",
+    "source": "researcher",
+    "state": "INTER_TRIAL",
+    "payload": {}
+  },
+  {
+    "name": "START_STIMULUS",
+    "kind": "command",
+    "source": "pc",
+    "state": "INTER_TRIAL",
+    "payload": {
+      "trial_index": 2
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "AWAITING_STIMULUS_START",
+    "payload": {
+      "from": "INTER_TRIAL",
+      "to": "AWAITING_STIMULUS_START",
+      "trigger": "ADVANCE"
+    }
+  },
+  {
+    "name": "BLANK_SHOWN",
+    "kind": "message",
+    "source": "robot",
+    "state": "AWAITING_STIMULUS_START",
+    "payload": {}
+  },
+  {
+    "name": "STIMULUS_STARTED",
+    "kind": "message",
+    "source": "robot",
+    "state": "AWAITING_STIMULUS_START",
+    "payload": {
+      "trial_index": 2
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "STIMULUS_RUNNING",
+    "payload": {
+      "from": "AWAITING_STIMULUS_START",
+      "to": "STIMULUS_RUNNING",
+      "trigger": "STIMULUS_STARTED"
+    }
+  },
+  {
+    "name": "STIMULUS_MILESTONE",
+    "kind": "message",
+    "source": "robot",
+    "state": "STIMULUS_RUNNING",
+    "payload": {
+      "trial_index": 2,
+      "milestone_name": "head_tilt"
+    }
+  },
+  {
+    "name": "STIMULUS_ENDED",
+    "kind": "message",
+    "source": "robot",
+    "state": "STIMULUS_RUNNING",
+    "payload": {
+      "trial_index": 2,
+      "is_last": true
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "AWAITING_RATING",
+    "payload": {
+      "from": "STIMULUS_RUNNING",
+      "to": "AWAITING_RATING",
+      "trigger": "STIMULUS_ENDED"
+    }
+  },
+  {
+    "name": "SUBJECT_KEY",
+    "kind": "signal",
+    "source": "subject",
+    "state": "AWAITING_RATING",
+    "payload": {
+      "valence": "positive",
+      "key": "numpad_positive"
+    }
+  },
+  {
+    "name": "RATING",
+    "kind": "local",
+    "source": "subject",
+    "state": "AWAITING_RATING",
+    "payload": {
+      "trial_index": 2,
+      "valence": "positive",
+      "key": "numpad_positive",
+      "is_last": true
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "FINISHING",
+    "payload": {
+      "from": "AWAITING_RATING",
+      "to": "FINISHING",
+      "trigger": "SUBJECT_KEY"
+    }
+  },
+  {
+    "name": "SESSION_FINISHING",
+    "kind": "local",
+    "source": "pc",
+    "state": "FINISHING",
+    "payload": {
+      "trials_completed": 3
+    }
+  },
+  {
+    "name": "RECORDING_STOP_REQUESTED",
+    "kind": "local",
+    "source": "pc",
+    "state": "FINISHING",
+    "payload": {
+      "reason": "session complete"
+    }
+  },
+  {
+    "name": "RECORDING_STOPPED",
+    "kind": "signal",
+    "source": "recorder",
+    "state": "FINISHING",
+    "payload": {
+      "recorder": "null"
+    }
+  },
+  {
+    "name": "STATE_CHANGED",
+    "kind": "local",
+    "source": "pc",
+    "state": "DONE",
+    "payload": {
+      "from": "FINISHING",
+      "to": "DONE",
+      "trigger": "RECORDING_STOPPED"
+    }
+  },
+  {
+    "name": "SESSION_DONE",
+    "kind": "local",
+    "source": "pc",
+    "state": "DONE",
+    "payload": {
+      "trials_completed": 3,
+      "session_id": "test-session"
+    }
+  }
+]

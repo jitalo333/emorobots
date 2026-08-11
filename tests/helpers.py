@@ -27,6 +27,35 @@ class FakeClock:
         return current
 
 
+class ManualClock:
+    """A clock that only moves when a test moves it.
+
+    ``FakeClock`` advances on every read, which is what makes a mis-taken stamp
+    visible as a wrong value. That same property makes it useless for testing
+    anything measured in elapsed seconds, because the elapsed time then depends
+    on how many times unrelated code happened to read the clock. Soft-timeout
+    tests use this instead: the threshold is crossed because the test said so,
+    and never because the drain loop was chatty.
+
+    Repeated reads return the same value on purpose. Arrival stamps are
+    non-decreasing, not strictly increasing, so equal stamps must be a case the
+    code under test survives.
+    """
+
+    def __init__(self, start: float = 1000.0) -> None:
+        self.value = start
+        self.reads = 0
+
+    def __call__(self) -> float:
+        self.reads += 1
+        return self.value
+
+    def advance(self, seconds: float) -> float:
+        """Move time forward and return the new reading."""
+        self.value += seconds
+        return self.value
+
+
 def wait_until(
     predicate: Callable[[], bool],
     timeout: float = 5.0,
