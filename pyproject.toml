@@ -53,3 +53,11 @@ warn_unreachable = true
 [[tool.mypy.overrides]]
 module = "tests.*"
 disallow_untyped_defs = false
+
+# pylsl ships no stubs and no py.typed marker, so every symbol it exports is
+# Any. Confined to the acquisition layer on purpose: core/ reaches pylsl only
+# through importlib in a try block, and everything above acquisition/ sees the
+# hardware as a typed port.
+[[tool.mypy.overrides]]
+module = "pylsl.*"
+ignore_missing_imports = true
