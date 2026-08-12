@@ -1,0 +1,70 @@
+# The bench: which LSL streams a session records, where LabRecorder listens,
+# and how long each step of the startup gate is given.
+#
+# Read by src/emorobots/acquisition/config.py. Separate from experiment.yaml
+# because experiment/ may not import acquisition/ — and because these values
+# describe the room, while experiment.yaml describes the study.
+#
+# The whole file is optional: every key below is also a default in Python. It
+# is shipped filled in anyway, because a value that exists only in code is a
+# value nobody knows they can change.
+
+streams:
+  # A NAME, never a type. Two amplifiers both publishing type "EEG" are
+  # indistinguishable, and picking the first records a plausible, complete,
+  # unusable file from the wrong subject. More than one match is an error here,
+  # never a choice.
+  #
+  # Set this to what the cap's LSL driver actually publishes. Check with:
+  #     python scripts/list_lsl_streams.py
+  eeg_name: EMOROBOTS_EEG
+
+  markers:
+    # This outlet is created by the runner. LabRecorder must resolve it BEFORE
+    # `select all`, or the session records EEG and no markers — which is the
+    # failure the startup gate exists to refuse.
+    name: EmorobotsMarkers
+    # Stable per study, not per session: it is how LabRecorder recognises the
+    # stream as the same one across restarts.
+    source_id: emorobots_markers_v1
+    type: Markers
+
+labrecorder:
+  host: 127.0.0.1
+  port: 22345
+  connect_timeout_s: 5.0
+  # File name inside the session directory: OUTPUT_ROOT/<session_id>/session.xdf
+  recording_name: session.xdf
+
+timeouts:
+  # Step 2 of the gate: how long a stream gets to appear on the network.
+  resolve_s: 5.0
+  # Step 3: LabRecorder's own resolution window after `update`. Its GUI takes
+  # roughly two seconds; a stream that resolves later is dropped silently, so
+  # this is the value to raise first if the gate refuses a session on a slow
+  # or busy network.
+  settle_s: 2.5
+  # Step 5: how long LabRecorder gets to actually subscribe to the marker
+  # outlet after `select all`. Exceeding this REFUSES the session. It does not
+  # warn and continue: a refused session costs minutes, a marker-less
+  # recording costs the session.
+  consumer_s: 10.0
+
+  # Confirming the recording after `start`. Two budgets, never one shared: a
+  # file that appears late must not consume the time meant to confirm that it
+  # is growing.
+  file_appear_s: 10.0
+  growth_s: 10.0
+  min_growth_bytes: 1
+
+  # Teardown. The flush is waited for, and LabRecorder is never terminated
+  # instead — a process killed before it writes its footer leaves an XDF some
+  # readers reject outright.
+  flush_s: 15.0
+  flush_quiet_s: 1.0
+
+  # Periodic health check while recording. Emits RECORDING_STALLED, which is
+  # logged, marked and shown. It changes no state and stops nothing: with only
+  # advance and abort there is no recovery to offer, and the researcher
+  # decides.
+  health_check_interval_s: 5.0
