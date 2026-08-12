@@ -64,3 +64,61 @@ PowerShell redirection (`>`, `Out-File`) and most Windows editors write files
 with a UTF-8 BOM, which matters when piping a command script into
 `scripts/poke_robot.py`. That case is already handled; see
 [docs/decisions.md](decisions.md).
+
+## The output root must live outside OneDrive
+
+LabRecorder's remote-control `filename` command is plain text split on
+whitespace, so a single space anywhere in the path truncates it silently and
+the recording is written somewhere else. The check in
+`acquisition/labrecorder.py` runs on the **absolute** path, which is what
+matters here: the shipped `output.root` is `data/sessions`, which has no
+whitespace of its own and resolves, from this clone, to
+
+```
+C:\Users\alonso.valderrama.ex\OneDrive - ACLARA\Desktop\emorobots\...
+```
+
+— which does. A real recording on this machine therefore needs an absolute root
+with no spaces in it. Set `output.root` in `config/experiment.yaml` to
+something like:
+
+```yaml
+output:
+  root: C:/emorobots-data/sessions
+```
+
+`--no-lsl` runs are unaffected: nothing goes over the RCS, so the path is never
+whitespace-split.
+
+## LabRecorder
+
+Not installed on this machine as of P3a; the acquisition layer was developed
+and tested against a synthetic LSL stream and fakes. Install it, enable the
+remote control (`RCSEnabled=1` in `LabRecorder.cfg`, or the checkbox in the
+GUI), and confirm the port answers:
+
+```bash
+"C:\Users\alonso.valderrama.ex\AppData\Local\miniconda3\envs\emorobots\python.exe" scripts/list_lsl_streams.py
+```
+
+That also prints every LSL stream on the network, which is where the cap's
+exact stream name for `config/acquisition.yaml` comes from. The recorder
+resolves EEG **by name** and refuses to choose between two candidates.
+
+## Checking the acquisition gate
+
+```bash
+"C:\Users\alonso.valderrama.ex\AppData\Local\miniconda3\envs\emorobots\python.exe" scripts/check_acquisition.py --record 10
+```
+
+Exit 0 means a session would be allowed to start; exit 3 means it would be
+refused, with the failing step named. No robot is involved, so a failure is
+unambiguously an acquisition problem.
+
+With no EEG cap available, a stand-in stream can be published from another
+terminal — with the caveat in that script's docstring that it cannot reproduce
+the resolution race the gate exists to catch:
+
+```bash
+"C:\Users\alonso.valderrama.ex\AppData\Local\miniconda3\envs\emorobots\python.exe" scripts/synthetic_eeg.py
+```

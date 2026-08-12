@@ -10,8 +10,11 @@ lives in [CLAUDE.md](CLAUDE.md).
 
 ## Status
 
-Phases **P0** (time domain, wire protocol, transports) and **P1** (robot
-simulator) are complete.
+Phases **P0** (time domain, wire protocol, transports), **P1** (robot
+simulator) and **P2** (FSM engine, event log, markers, headless runner) are
+complete. **P3a** (live LSL marker outlet, LabRecorder control, recorder
+thread) is code complete and waiting on a run with the real cap — see "Next
+task" in [CLAUDE.md](CLAUDE.md).
 
 | Module | Role |
 |---|---|
@@ -23,8 +26,28 @@ simulator) are complete.
 | `robot/playlist.py` | Trial durations and the seeded milestone schedule |
 | `robot/behavior.py` | The LISTENING/PLAYING machine, as pure logic |
 | `robot/simulator.py` | TCP server, playback loop, link fault injection, console |
+| `core/state_machine.py` | The table-driven engine: soft warnings only, never a timeout that changes state |
+| `core/event_log.py` | `events.jsonl` / `events.csv`, and the marker sink interface |
+| `experiment/protocol_def.py` | This study, as one declarative transition table |
+| `experiment/runner.py` | Headless composition root, drain loop and CLI |
+| `acquisition/lsl_discovery.py` | Resolve streams **by name**; more than one match raises |
+| `acquisition/marker_outlet.py` | The live `pylsl.StreamOutlet` behind the marker sink |
+| `acquisition/labrecorder.py` | The RCS client: split deadlines, confirmed flush, no acknowledgements to trust |
+| `acquisition/recorder_service.py` | The recorder thread, and the gate that refuses a session whose markers are not confirmed to be recorded |
 
-Nothing here needs an EEG cap, a robot, or LabRecorder.
+Everything except `acquisition/` runs with no EEG cap, no robot and no
+LabRecorder. `--no-lsl` keeps a whole session on that path.
+
+A real recording is gated: unless the marker outlet resolves on the network
+*and* LabRecorder actually subscribes to it, the session is **refused** rather
+than started. An XDF with clean EEG and no markers looks healthy until somebody
+tries to epoch it, and by then there is nothing to recover.
+
+```bash
+python scripts/check_acquisition.py          # run the gate alone; exit 3 = refused
+python scripts/list_lsl_streams.py           # find the cap's exact stream name
+python scripts/synthetic_eeg.py              # a stand-in stream, for development only
+```
 
 ## Running the robot simulator
 

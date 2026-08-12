@@ -289,6 +289,7 @@ emorobots/
 ├── CLAUDE.md
 ├── README.md
 ├── config/
+│   ├── acquisition.yaml      # stream names, RCS endpoint, gate timeouts
 │   ├── experiment.yaml       # trials, warn thresholds, key map, output paths
 │   ├── playlist.yaml         # per-stimulus duration and milestone generation
 │   └── transport.yaml        # host, port, backend
@@ -309,6 +310,7 @@ emorobots/
 │   │   ├── key_map.py
 │   │   └── qt_key_source.py
 │   ├── acquisition/
+│   │   ├── config.py
 │   │   ├── lsl_discovery.py
 │   │   ├── marker_outlet.py
 │   │   ├── labrecorder.py
@@ -329,18 +331,22 @@ emorobots/
 │       ├── behavior.py
 │       └── playlist.py
 ├── scripts/
-│   ├── run_experiment.py
+│   ├── run_experiment.py     # composition root: the one place that may import
+│   │                         # both experiment/ and acquisition/
 │   ├── run_robot_sim.py
 │   ├── poke_robot.py
+│   ├── check_acquisition.py  # the startup gate alone, no robot involved
+│   ├── list_lsl_streams.py
+│   ├── synthetic_eeg.py      # development aid, never evidence
 │   └── inspect_session.py
 └── tests/
 ```
 
 That is the target. What exists today is all of `core/`, all of `experiment/`,
-`robot/`, all four scripts except `inspect_session.py`, all three config files,
-and `tests/`, which also holds `helpers.py` for shared test utilities and
-`golden/` for golden files. `acquisition/`, `ui/` and `inputs/` arrive with
-their phases.
+`robot/`, `acquisition/` except `xdf_io.py`, every script except
+`inspect_session.py`, all four config files, and `tests/`, which also holds
+`helpers.py` for shared test utilities and `golden/` for golden files. `ui/`
+and `inputs/` arrive with their phases.
 
 ## Concurrency model
 
@@ -721,8 +727,52 @@ records that without complaint and no analysis can detect it. See
   `tests/test_architecture.py` checks it. The PC's model of a session comes from
   the wire protocol, never from the simulator's playlist.
 - `handshake_timeout_s` and `transport.connect_timeout_s` are the **only** hard
-  timeouts in the system. Nothing has started when they expire, so there is no
-  recording to protect. Everything in `warn_after_s` is soft.
+  timeouts in the system that can end a *session*. The gate's timeouts in
+  `config/acquisition.yaml` can only refuse to start one. Everything in
+  `warn_after_s` is soft.
+
+### `acquisition/`
+
+- **The gate is a refusal, not a warning.** A session may not start unless the
+  marker outlet resolved on the network *and* something subscribed to it after
+  `select all`. Failing either refuses the session, in every entry point that
+  starts one. Nothing may be added that downgrades this to a warning, a prompt,
+  or a `--force`.
+- The five steps run in order and the order is load-bearing: the outlet exists
+  before `update`, because LabRecorder cannot select a stream that did not
+  exist when it resolved. `build_live_acquisition` is what guarantees it —
+  build the outlet first, then the recorder around it.
+- `verify()` runs every step even after one fails, and only then decides. A
+  report that stops at the first failure sends the researcher round the loop
+  once per problem.
+- **Nothing in `acquisition/` may be called synchronously from the FSM thread**
+  except `request_start`, `request_stop` and `is_recording`. Everything that
+  blocks lives on the recorder's worker thread.
+- `request_stop` **always** ends in `RECORDING_STOPPED`, including when nothing
+  was recording and when LabRecorder is unreachable. `ABORTING → DONE` fires on
+  that signal alone.
+- Teardown always goes through `stop()` and a confirmed flush, on the exception
+  path too. Nothing terminates a LabRecorder process that has not flushed; a
+  file that never settles is reported, never killed.
+- The file-existence wait and the growth wait have **separate** budgets, and
+  confirmation asserts on *expected streams by name*. A growing file is never
+  on its own evidence that the right streams are being recorded.
+- Whitespace is validated on the **absolute** path that goes over RCS, not on
+  the configured root. A clean relative root under a directory with spaces in
+  it is still a truncated filename and a recording written somewhere else.
+- `acquisition/` imports nothing from `experiment/`, `robot/` or `ui/`;
+  `tests/test_architecture.py` checks it. That is why `RecordingSignal`
+  mirrors the FSM's four `RECORDING_*` names instead of importing `Signal`, and
+  why a test asserts the two sets are equal — a drifted name raises nothing and
+  presents as a state that never ends.
+- `LslMarkerOutlet.emit` passes its `timestamp` straight to `push_sample` and
+  reads no clock, ever. `close()` leaves a usable object that raises
+  `OutletClosedError`, and it is called only after the recording has stopped.
+- Streams are resolved **by name**. More than one match raises; it is never a
+  choice. Nothing may reintroduce `by_type[...][0]`.
+- `NullRecorder` stays in `experiment/runner.py`, beside the port it satisfies
+  and inside the layer that must stay buildable without `acquisition/`. See
+  [docs/decisions.md](docs/decisions.md).
 
 ## Coding standards
 
@@ -807,58 +857,56 @@ This applies to every golden file added from here on, not only to
 | P0 | `core/messages.py`, `core/clock.py`, `core/transport/` (tcp + loopback), tests | No | **Done** |
 | P1 | `robot/` + `scripts/run_robot_sim.py` + `scripts/poke_robot.py` | No | **Done** |
 | P2 | `core/state_machine.py`, `core/event_bus.py`, `core/event_log.py`, `core/markers.py`, `experiment/` (config, protocol_def, actions, headless runner), `config/experiment.yaml`, `config/transport.yaml`, integration test | No | **Done** |
-| P3a | `acquisition/` live marker outlet + `lsl_discovery.py` + `labrecorder.py` + `recorder_service.py` | Yes (LSL) | Next |
-| P3b | `acquisition/xdf_io.py` + `scripts/inspect_session.py` | Yes (LSL) | |
+| P3a | `acquisition/` live marker outlet + `lsl_discovery.py` + `labrecorder.py` + `recorder_service.py` | Yes (LSL) | **Code complete; hardware run outstanding** |
+| P3b | `acquisition/xdf_io.py` + `scripts/inspect_session.py` | Yes (LSL) | Next, after P3a's hardware run |
 | P4 | `ui/` on PySide6 + `inputs/` | Yes | |
 | P5 | Soft-timeout warnings, abort path, reconnection, RTT logging, README + `docs/protocol.md` | Partial | |
 | P6 | Swap simulator for the real robot | Yes | |
 
 ## Next task
 
-**P3a.** Make a real recording actually happen: the live LSL marker outlet and
-the LabRecorder-backed recorder, both injected into the runner P2 already built.
+**P3a is not closed.** The code is written, the suite is green, and the gate has
+been exercised against a synthetic LSL stream — which proves it runs, not that
+it works. The failure it exists to catch is a *timing race*: LabRecorder
+resolves the EEG stream inside its settle window and the marker stream a moment
+after it, records clean EEG with no markers, and nothing complains until
+analysis. A generator on localhost resolves in about 10 ms and cannot reproduce
+that. LabRecorder is not installed on the development machine either.
 
-The runner needs no structural change. It takes a `MarkerSink` and a
-`RecorderPort` today and uses `NullMarkerSink` / `NullRecorder`; P3a supplies
-the live implementations and wires `--no-lsl` to choose between them.
+Before P3a is done, with the real cap connected through LabRecorder over
+whatever the actual link is:
 
-Deliverables:
+1. Put the cap's real stream name in `config/acquisition.yaml`
+   (`python scripts/list_lsl_streams.py` prints it).
+2. Set `output.root` in `config/experiment.yaml` to a path whose **absolute**
+   form has no whitespace. The shipped `data/sessions` resolves under
+   `OneDrive - ACLARA` on this machine and would be truncated by the RCS.
+3. `python scripts/check_acquisition.py --record 10` — expect every step PASS,
+   exit 0, and a growing, flushed XDF.
+4. Provoke the race in both directions: start the cap a few seconds *after* the
+   runner, and the runner a few seconds after the cap. Confirm the gate
+   **refuses** — exit 3, `[FAIL]` on the marker line — rather than warning and
+   recording.
+5. Then one full session against the simulator with a real recording:
+   `python scripts/run_robot_sim.py` in one terminal,
+   `python scripts/run_experiment.py` in another.
 
-- `acquisition/lsl_discovery.py` — resolve EEG and marker streams **by name**.
-  Never silently take `by_type["EEG"][0]`; more than one candidate requires an
-  explicit name and raises otherwise.
-- `acquisition/marker_outlet.py` — the `pylsl.StreamOutlet` implementation of
-  `core.event_log.MarkerSink`. Its `emit()` keeps the keyword-only `timestamp`
-  with no default and passes it straight to `push_sample`; it must never call
-  `local_clock()` itself. `close()` must leave a usable object that raises a
-  clear "outlet is closed" error rather than `AttributeError`.
-- `acquisition/labrecorder.py` — the RCS client, refactored from
-  `prototypes/labrecorder_rcs.py`. It is a **second, unrelated protocol**:
-  newline-delimited plain text, no envelope, no acknowledgement, PC as client.
-  It must never be routed through `core/transport/`.
-- `acquisition/recorder_service.py` — the recorder worker thread, implementing
-  `experiment.actions.RecorderPort`. Every blocking, hardware-facing call lives
-  on that thread; `request_start` / `request_stop` return immediately and post
-  timestamped `RECORDING_CONFIRMED` / `RECORDING_FAILED` / `RECORDING_STOPPED` /
-  `RECORDING_STALLED` onto the event bus. `NullRecorder` moves here from
-  `experiment/runner.py`.
+Report what happened, then mark P3a done and take up **P3b**.
 
-Things this phase must respect, beyond the general rules above:
+**P3b.** Read a session back and prove the two records agree.
 
-- **The marker-stream verification sequence is the point of the phase.** Create
-  the outlet, confirm it resolves via `resolve_byprop`, `update_streams`,
-  `select_all`, then `wait_for_consumer()` on the outlet. Fail loudly and
-  refuse to start if the resolve or the consumer check does not succeed. Do not
-  warn and continue. See "Verify the marker stream is actually being recorded".
-- `wait_until_recording` gives the file-existence wait and the growth wait their
-  own timeouts, and asserts on *expected streams by name*.
-- Teardown always goes through `stop()` and a confirmed flush, on the exception
-  path too. Never `terminate()` a recorder process that has not flushed.
-- Nothing in `acquisition/` may be called synchronously from the FSM thread.
-- `RECORDING_FAILED` and `RECORDING_STALLED` are currently internal rows that
-  log and keep waiting, because with only advance and abort there is no
-  recovery state. Now that a real recorder can raise them, confirm that is
-  still the behaviour you want before changing it — and if it changes, it
-  changes in `protocol_def.py`, not in the engine.
-- The clock is untouched by any of this. `--no-lsl` disables outlets and
-  recording, never `local_clock()`.
+- `acquisition/xdf_io.py` — XDF loading, the completeness report, and
+  marker-locked epoching, refactored from `prototypes/test_eeg1.py`. Carry in
+  the fixes already decided: `effective_rate` and `completeness` made
+  consistent (the prototype reads slightly over 100%), an explicit warning when
+  the effective and nominal rates differ by more than 1%, the measured
+  effective rate recorded alongside the epochs, and a refusal to take
+  `by_type["EEG"][0]` when more than one candidate is present.
+- `scripts/inspect_session.py` — the reconciliation: the event count in
+  `events.jsonl` against the marker count in the XDF. **This is where
+  non-decreasing arrival stamps first bite.** A burst of markers delivered in
+  one `recv()` shares a timestamp and must reconcile as N events, not as one.
+  Deduplicating by timestamp anywhere in this script is the specific bug to
+  avoid; identity is the message `id` and the row's `seq`, never the time.
+- Filter markers with `MarkerCodec.matches()` on decoded fields. Never by
+  prefix.

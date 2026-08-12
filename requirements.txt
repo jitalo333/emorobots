@@ -20,11 +20,16 @@
 PyYAML==6.0.3
 
 # --- LSL & acquisition (P3) -------------------------------------------------
-# pylsl is exercised now: core/clock.py resolves local_clock() through it, and
-# tests/test_clock.py asserts against the real library, not a fake module.
+# pylsl is exercised throughout: core/clock.py resolves local_clock() through
+# it, and all of acquisition/ imports it directly (the marker outlet, stream
+# discovery). No new pin in P3a — the version below is the one the gate was
+# built and tested against. Note that pylsl ships no type stubs and no py.typed
+# marker, so pyproject.toml carries an `ignore_missing_imports` override for it.
 pylsl==1.18.2
-# Used by the prototypes; the xdf_io refactor lands in P3.
+# Used by the prototypes; the xdf_io refactor lands in P3b.
 pyxdf==1.17.5
+# Used by scripts/synthetic_eeg.py to generate the stand-in signal, and by the
+# P4 viewer. No repository code outside scripts/ imports it yet.
 numpy==2.4.6
 
 # --- GUI (P4) ---------------------------------------------------------------

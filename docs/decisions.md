@@ -185,3 +185,115 @@ in `experiment/actions.py`, where the actions that call it live, and
 P3a moves `NullRecorder` to `acquisition/recorder_service.py` next to
 `LabRecorderRecorder` and leaves the port where it is. The FSM edge does not
 change in either direction, which is the property that mattered.
+
+## P3a — the live marker outlet, the LabRecorder client, the recorder thread
+
+### `NullRecorder` did not move, and the reason is requirement 3
+
+P2's note above says P3a would move `NullRecorder` to
+`acquisition/recorder_service.py` next to `LabRecorderRecorder`. It did not,
+and the plan was wrong rather than the implementation.
+
+`experiment/` may not import `acquisition/` — requirement 3, checked
+mechanically by `tests/test_architecture.py`. `HeadlessRunner`'s default
+recorder is what makes a headless session constructible with no acquisition
+layer at all, which is requirement 5. Moving the class leaves three options,
+and all of them are worse than leaving it: import `acquisition` from
+`experiment` and break the dependency rule; delete the runner's default and
+make every hardware-free caller, including the whole test suite, supply a
+recorder; or keep a second copy of the class in `experiment/` and let the two
+drift.
+
+The precedent settles it anyway. `core/event_log.py` keeps `NullMarkerSink`
+beside the `MarkerSink` it satisfies. `RecorderPort` lives in
+`experiment/actions.py`, so its null implementation belongs in `experiment/`
+too. Two implementations, one interface, in the two layers that own them —
+which was the property the move was after in the first place.
+
+### `acquisition/` mirrors four signal names instead of importing them
+
+The recorder publishes `RECORDING_CONFIRMED`, `RECORDING_FAILED`,
+`RECORDING_STALLED` and `RECORDING_STOPPED`, which are `Signal` members in
+`experiment/protocol_def.py`. Importing that enum would make the layer that
+talks to LabRecorder depend on the layer that describes this particular study.
+
+So `RecordingSignal` restates them, and
+`tests/test_architecture.py::test_the_recorder_signals_match_the_fsm_vocabulary`
+asserts the two agree in both directions. The test is not decoration: a drifted
+name raises nothing anywhere. The recorder would publish an arrival no row
+matches, the FSM would log it as unhandled, and `STARTING_RECORDING` would
+simply never end — a stall with no error in it.
+
+### The whitespace check had to move to the *absolute* path
+
+`experiment/config.py` already refused an `output.root` containing whitespace,
+because LabRecorder's `filename` command is whitespace-split plain text. That
+check was insufficient in a way this machine demonstrates: the shipped root is
+`data/sessions`, which contains no whitespace and resolves, on the development
+machine, to a path under `OneDrive - ACLARA` — full of it.
+
+`labrecorder.validate_rcs_path` therefore resolves the path first and checks
+what will actually go on the wire, and the recorder calls it again before every
+`set_filename`. The consequence for the bench is real and belongs in
+[setup-windows.md](setup-windows.md): on this machine a real recording needs an
+output root outside the OneDrive tree.
+
+### The gate refuses at step 2 *or* step 5, and tries the middle either way
+
+`verify()` runs all five steps even after one has failed, and only then
+decides. Stopping at the first failure would report "the marker stream did not
+resolve" and say nothing about whether LabRecorder is even reachable, so a
+researcher fixes one thing, runs again, and finds the next. The report carries
+every check with a pass or fail, and `scripts/check_acquisition.py` prints them
+as a list for exactly that reason.
+
+The one exception is a closed outlet, which returns immediately: there is
+nothing to resolve and nothing to attach to, and every later check would fail
+for a reason that is not the real one.
+
+### `RECORDING_FAILED` and `RECORDING_STALLED` stayed internal rows
+
+P3a's brief asked for this to be reconsidered now that a real recorder can
+raise them. It was, and nothing changed.
+
+`RECORDING_STALLED` means a file-size poll saw no growth. Acting on it would
+mean stopping a recording — the one action in the system that cannot be undone
+— on evidence that is routinely wrong: a buffered writer, a slow disk, a
+network share. `RECORDING_FAILED` means the recording never started, and with
+only advance and abort available there is no state to transition into. Both are
+logged, marked, and shown; the session sits where it is and the researcher
+decides. That is the same reasoning as the soft timeouts, and it lands the same
+way.
+
+What did change is that `request_stop` now *always* publishes
+`RECORDING_STOPPED`, including when nothing was ever recording. `ABORTING`
+leaves for `DONE` on that signal alone, so a stop path that could fail to emit
+it would be an abort that hangs — in precisely the situation the abort exists
+for.
+
+### A new config file, rather than new keys in `experiment.yaml`
+
+Stream names, the RCS endpoint and the gate's timeouts had to be configurable
+and had to be validated at startup like everything else. They could not go in
+`experiment.yaml`: `experiment/config.py` would have to build a config object
+shaped by the acquisition layer, and `experiment/` may not import it.
+
+`config/acquisition.yaml` plus `acquisition/config.py` also splits along a real
+seam. `experiment.yaml` is the study — trials, thresholds, keys — and travels
+with the protocol. `acquisition.yaml` is the room the study runs in, and
+changes when the amplifier does. The file is optional and every key has a
+default, so a bench that matches the defaults needs no file; a file that exists
+and is malformed is an error, because it means somebody meant something by it.
+
+### Why `scripts/synthetic_eeg.py` is not evidence
+
+The generator makes the whole path runnable with no cap: outlet, gate,
+LabRecorder, XDF. It cannot, however, demonstrate the failure the gate exists
+to catch. That failure is a race — LabRecorder resolves the EEG stream inside
+its settle window and the marker stream a moment after it — and on localhost
+resolution takes milliseconds. Measured during development: the marker outlet
+resolved about 10 ms after creation.
+
+`--start-delay` is the closest approximation, and it is an approximation of the
+symptom rather than a reproduction of the cause. The generator's docstring says
+so, so that a green run against it is not mistaken for a verified gate.
