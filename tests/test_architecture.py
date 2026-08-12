@@ -16,6 +16,7 @@ import pytest
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "emorobots"
 CORE = SRC / "core"
 EXPERIMENT = SRC / "experiment"
+ACQUISITION = SRC / "acquisition"
 
 #: Layers that sit above core. core may not import any of them, ever.
 FORBIDDEN_LAYERS = ("experiment", "ui", "robot", "acquisition", "inputs")
@@ -26,6 +27,14 @@ FORBIDDEN_LAYERS = ("experiment", "ui", "robot", "acquisition", "inputs")
 #: ``acquisition`` and ``ui`` sit above ``experiment`` and arrive as injected
 #: ports, never as imports.
 FORBIDDEN_FOR_EXPERIMENT = ("robot", "ui", "acquisition")
+
+#: Layers the acquisition side may not import. ``experiment`` in particular:
+#: the recorder and the marker outlet are ports the runner injects, and an
+#: import the other way would mean the acquisition layer knew about this study.
+#: It is why ``RecordingSignal`` mirrors the FSM's signal names instead of
+#: importing them — a duplication that only stays honest because
+#: ``test_the_recorder_signals_match_the_fsm_vocabulary`` below checks it.
+FORBIDDEN_FOR_ACQUISITION = ("experiment", "ui", "robot")
 
 #: Third-party packages core must stay importable without. pylsl is optional by
 #: design (see core/clock.py); everything else is simply not a core concern.
@@ -41,6 +50,12 @@ def _core_modules() -> list[pathlib.Path]:
 def _experiment_modules() -> list[pathlib.Path]:
     modules = sorted(EXPERIMENT.rglob("*.py"))
     assert modules, f"no modules found under {EXPERIMENT}"
+    return modules
+
+
+def _acquisition_modules() -> list[pathlib.Path]:
+    modules = sorted(ACQUISITION.rglob("*.py"))
+    assert modules, f"no modules found under {ACQUISITION}"
     return modules
 
 
@@ -117,8 +132,62 @@ def test_experiment_does_not_import_the_robot_or_the_layers_above_it(
     )
 
 
+@pytest.mark.parametrize("module", _acquisition_modules(), ids=lambda path: path.name)
+def test_acquisition_does_not_import_the_layers_it_serves(module: pathlib.Path):
+    """``acquisition/`` is injected into the runner, never imported by it.
+
+    An import of ``emorobots.experiment`` from here would put the study's
+    vocabulary inside the layer that talks to the hardware, and the recorder
+    would stop being something a different experiment could reuse unchanged.
+    """
+    tree = ast.parse(module.read_text(encoding="utf-8"))
+
+    offenders = [
+        name
+        for name in _imported_names(tree)
+        if any(
+            name.startswith(f"emorobots.{layer}")
+            for layer in FORBIDDEN_FOR_ACQUISITION
+        )
+    ]
+
+    assert not offenders, (
+        f"{module.name} imports {offenders} — acquisition/ may import core/ and "
+        f"itself, and is reached from above only as an injected port."
+    )
+
+
+def test_the_recorder_signals_match_the_fsm_vocabulary():
+    """The price of not importing ``experiment`` from ``acquisition``.
+
+    ``RecordingSignal`` restates the four recording signal names the transition
+    table listens for. Restating them is the right trade — the alternative is a
+    dependency from the hardware layer onto the study — but only while
+    something checks that they still agree. A drifted name would not raise
+    anywhere: the recorder would publish an arrival no row matches, the FSM
+    would log it as unhandled, and ``STARTING_RECORDING`` would simply never
+    end.
+    """
+    from emorobots.acquisition.recorder_service import RecordingSignal
+    from emorobots.experiment.protocol_def import Signal
+
+    fsm_names = {signal.value for signal in Signal}
+    recorder_names = {signal.value for signal in RecordingSignal}
+
+    assert recorder_names <= fsm_names, (
+        f"{sorted(recorder_names - fsm_names)} is published by the recorder but "
+        f"no transition in protocol_def.py can be triggered by it."
+    )
+    # Every RECORDING_* trigger the table knows about must have a publisher.
+    assert {name for name in fsm_names if name.startswith("RECORDING_")} == (
+        recorder_names
+    )
+
+
 @pytest.mark.parametrize(
-    "module", _core_modules() + _experiment_modules(), ids=lambda path: path.name
+    "module",
+    _core_modules() + _experiment_modules() + _acquisition_modules(),
+    ids=lambda path: path.name,
 )
 def test_every_module_has_a_docstring(module: pathlib.Path):
     tree = ast.parse(module.read_text(encoding="utf-8"))
