@@ -37,7 +37,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Protocol
 
 from emorobots.core import clock
 from emorobots.core.event_bus import Arrival, EventBus
@@ -74,11 +74,14 @@ from emorobots.experiment.config import (
 from emorobots.experiment.protocol_def import ExperimentState, Signal, build_table
 
 __all__ = [
+    "AcquisitionBundle",
+    "AcquisitionFactory",
     "AutoOperator",
     "HandshakeError",
     "HeadlessRunner",
     "NullRecorder",
     "SessionJournal",
+    "VerificationLike",
     "build_parser",
     "main",
     "new_session_id",
@@ -90,9 +93,59 @@ logger = logging.getLogger(__name__)
 #: subject. The order is fixed so a headless run is reproducible.
 DEFAULT_VALENCE_CYCLE = ("positive", "neutral", "negative")
 
+#: How long a Ctrl-C abort keeps draining so the recorder's RECORDING_STOPPED —
+#: the confirmed flush — can arrive. Not a timeout on the session: the machine
+#: is already in ABORTING and nothing here changes its state. It only bounds
+#: how long a broken recorder can hold the terminal.
+_ABORT_DRAIN_BUDGET_S = 30.0
+
 
 class HandshakeError(RuntimeError):
     """The robot did not complete the HELLO/READY handshake."""
+
+
+class VerificationLike(Protocol):
+    """What a startup gate reports back. Structural, so nothing is imported.
+
+    ``ok`` is the whole decision and it is a refusal, not a warning: a session
+    whose marker stream is not confirmed to be recorded must not start.
+    """
+
+    @property
+    def ok(self) -> bool: ...
+
+    @property
+    def problems(self) -> tuple[str, ...]: ...
+
+    def to_dict(self) -> dict[str, Any]: ...
+
+    def describe(self) -> str: ...
+
+
+class AcquisitionBundle(Protocol):
+    """The live acquisition layer, as this module is allowed to see it.
+
+    A structural protocol on purpose. ``experiment/`` may not import
+    ``acquisition/`` — the recorder and the marker sink arrive as ports, and
+    the composition root that knows about both is ``scripts/run_experiment.py``.
+    """
+
+    @property
+    def marker_sink(self) -> MarkerSink: ...
+
+    @property
+    def recorder(self) -> Any: ...
+
+    def verify(self) -> VerificationLike: ...
+
+    def describe(self) -> dict[str, Any]: ...
+
+    def close(self) -> None: ...
+
+
+#: Builds the live acquisition layer for one session. Supplied by the
+#: composition root; ``None`` means the null sink and the null recorder.
+AcquisitionFactory = Callable[[EventBus, Callable[[], float], Path], AcquisitionBundle]
 
 
 class SessionJournal:
@@ -328,8 +381,10 @@ class HeadlessRunner:
         config_path: Path | None = None,
         no_lsl: bool = True,
         clock_source: str | None = None,
+        acquisition_metadata: Mapping[str, Any] | None = None,
     ) -> None:
         self.config = config
+        self.acquisition_metadata = acquisition_metadata
         self.session_id = session_id
         self.session_dir = Path(session_dir)
         self.transport_config = transport_config
@@ -564,9 +619,16 @@ class HeadlessRunner:
                     "port": self.transport_config.port,
                 }
             ),
-            # Filled in by later phases. Written as explicit nulls rather than
-            # omitted, so a reader can tell "not measured" from "lost".
-            "lsl_streams": None,
+            # What the acquisition layer found and confirmed, including the
+            # marker-stream verification report. Null on a --no-lsl run, where
+            # there was nothing to verify. Written as an explicit null rather
+            # than omitted, so a reader can tell "not measured" from "lost".
+            "lsl_streams": (
+                None
+                if self.acquisition_metadata is None
+                else dict(self.acquisition_metadata)
+            ),
+            # Filled in by P5.
             "measured_rtt_s": None,
         }
         path = self.session_dir / self.config.output.metadata_name
@@ -688,7 +750,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    acquisition_factory: AcquisitionFactory | None = None,
+) -> int:
+    """Run one session from the command line.
+
+    ``acquisition_factory`` is how the live LSL outlet and LabRecorder reach a
+    session without ``experiment/`` importing ``acquisition/``.
+    ``scripts/run_experiment.py`` supplies it; a caller that does not, and does
+    not pass ``--no-lsl`` either, gets the null path and a warning saying so.
+
+    Exit codes: 0 finished, 1 the session did not reach DONE, 2 bad
+    configuration, 3 **the acquisition gate refused to start**, 130 aborted.
+    """
     args = build_parser().parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -717,11 +793,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     session_clock = clock.get_clock()
-    if not args.no_lsl:
+    live = not args.no_lsl and acquisition_factory is not None
+    if not args.no_lsl and acquisition_factory is None:
         logger.warning(
-            "The live LSL marker outlet and LabRecorder control arrive in P3. "
-            "This run uses the null marker sink and the null recorder, exactly "
-            "as --no-lsl would; the clock is unaffected and is %s.",
+            "No acquisition factory was supplied, so this run uses the null "
+            "marker sink and the null recorder, exactly as --no-lsl would. "
+            "Launch through scripts/run_experiment.py for a real recording. "
+            "The clock is unaffected either way and is %s.",
             session_clock.source,
         )
 
@@ -734,13 +812,48 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     session_dir = config.output.session_dir(session_id)
+    # Created here, before anything asks LabRecorder to write into it. Relying
+    # on LabRecorder to create nested template subdirectories is unverified on
+    # the target machine, and finding out it does not is expensive: the subject
+    # is already in the cap by then.
     session_dir.mkdir(parents=True, exist_ok=True)
     _attach_file_log(session_dir / config.output.runner_log_name)
+
+    bus = EventBus()
+    acquisition: AcquisitionBundle | None = None
+    acquisition_metadata: dict[str, Any] | None = None
+    if live:
+        assert acquisition_factory is not None
+        try:
+            acquisition = acquisition_factory(bus, session_clock.now, session_dir)
+            report = acquisition.verify()
+        except Exception as error:  # any acquisition failure refuses the session
+            print(f"error: acquisition setup failed: {error}", file=sys.stderr)
+            if acquisition is not None:
+                acquisition.close()
+            return 3
+        if not report.ok:
+            # A refusal, never a warning. See CLAUDE.md, "Verify the marker
+            # stream is actually being recorded": a session that starts without
+            # a confirmed marker stream produces clean EEG that cannot be
+            # epoched, and nobody finds out until analysis.
+            print(report.describe(), file=sys.stderr)
+            print(
+                "error: refusing to start. Fix the above and run again; "
+                "starting anyway would risk a recording with no markers in it.",
+                file=sys.stderr,
+            )
+            acquisition.close()
+            return 3
+        acquisition_metadata = acquisition.describe()
+        print(report.describe())
 
     try:
         transport = _build_transport(transport_config, session_clock.now)
     except (ConfigError, HandshakeError) as error:
         print(f"error: {error}", file=sys.stderr)
+        if acquisition is not None:
+            acquisition.close()
         return 1
 
     try:
@@ -750,14 +863,20 @@ def main(argv: list[str] | None = None) -> int:
             now=session_clock.now,
             session_id=session_id,
             session_dir=session_dir,
+            bus=bus,
+            marker_sink=None if acquisition is None else acquisition.marker_sink,
+            recorder=None if acquisition is None else acquisition.recorder,
             transport_config=transport_config,
             config_path=args.config,
-            no_lsl=True,
+            no_lsl=not live,
             clock_source=session_clock.source,
+            acquisition_metadata=acquisition_metadata,
         )
     except FileExistsError as error:
         print(f"error: {error}", file=sys.stderr)
         transport.close()
+        if acquisition is not None:
+            acquisition.close()
         return 2
 
     try:
@@ -766,19 +885,36 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        # Ctrl-C is an abort, and an abort never waits for the robot.
+        # Ctrl-C is an abort, and an abort never waits for the robot. It does
+        # wait for the recorder, which is a different thing: ABORTING leaves
+        # for DONE on RECORDING_STOPPED, and that signal is what says the file
+        # was flushed and closed. request_stop always emits it, so this drains
+        # rather than hangs; the bound only stops a broken recorder from
+        # holding the terminal.
         runner.bus.publish_signal(
             Signal.ABORT.value,
             at=session_clock.now(),
             source="researcher",
             payload={"reason": "keyboard interrupt"},
         )
-        runner.step()
+        deadline = session_clock.now() + _ABORT_DRAIN_BUDGET_S
+        while not runner.is_done and session_clock.now() < deadline:
+            runner.step()
+        if not runner.is_done:
+            logger.error(
+                "The recorder did not confirm a stop within %gs of the abort. "
+                "The recording is being closed anyway; check the XDF.",
+                _ABORT_DRAIN_BUDGET_S,
+            )
         runner.close()
         print("aborted", file=sys.stderr)
         return 130
     finally:
         transport.close()
+        if acquisition is not None:
+            # After the runner: the marker outlet must outlive the recording,
+            # and by here the flush has been confirmed or given up on.
+            acquisition.close()
 
     print(f"session {session_id} finished in {final_state}: {session_dir}")
     return 0 if final_state == ExperimentState.DONE.value else 1
