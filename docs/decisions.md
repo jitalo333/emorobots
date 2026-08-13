@@ -297,3 +297,59 @@ resolved about 10 ms after creation.
 `--start-delay` is the closest approximation, and it is an approximation of the
 symptom rather than a reproduction of the cause. The generator's docstring says
 so, so that a green run against it is not mistaken for a verified gate.
+
+### The gate's step 5 was unsatisfiable, and the hardware run is what found it
+
+The first hardware run refused every session with "Nothing subscribed to the
+marker stream within 10s of 'select all'", reproducibly, at the same ~12.5 s
+every time. It was not a timeout to raise, and not a delivery problem: the
+sequence CLAUDE.md prescribed — and that P3a implemented faithfully — asked for
+something LabRecorder cannot do.
+
+The diagnosis, in the order it was established:
+
+- Our bytes are right. `send_command` writes `b"update\n"` and
+  `b"select all\n"`, UTF-8, no CR. LabRecorder's `tcpinterface.cpp` parses
+  `readLine().trimmed()` case-sensitively against exactly those literals.
+- Its reply proves nothing. It writes `"OK"` unconditionally after all command
+  checks, so a probe of `nonsense-command` gets `OK` too. A malformed command
+  really would be swallowed in silence — it just was not what happened here.
+- `recording.cpp` constructs `new lsl::stream_inlet(src)` inside
+  `record_from_streaminfo`, which runs only when the `recording` object is
+  built, i.e. on `start`. `select all` calls `selectAllStreams()`, which sets
+  `Qt::Checked` on list items and opens nothing.
+- Measured against the live LabRecorder 1.17.7: `have_consumers()` was false
+  after `update`, false after `select all`, and true 1.0 s after `start`. The
+  resulting XDF contained both the EEG stream and the marker stream.
+
+So `wait_for_consumer()` between `select all` and `start` could never have
+passed, on any machine. The GUI observation that the marker checkbox never
+ticked was a red herring: the recording proves LabRecorder had the stream
+listed and selected, or it could not have opened an inlet on it at `start`.
+
+The fix keeps the refusal and moves the evidence. Step 5 is now a throwaway
+probe recording — start, confirm the consumer and the growing file, stop, flush,
+delete — and the same consumer check runs again at the session's own `start`
+before `RECORDING_CONFIRMED` is emitted. The probe is strictly better evidence
+than the check it replaces: it also proves the output root is writable and that
+both streams reach a file, both of which were previously discovered with a
+subject already in the cap.
+
+The lesson for the test suite is sharper than the fix. `FakeOutlet` reported a
+consumer whenever it was asked, so the unsatisfiable sequence passed its own
+tests with room to spare. It now models the real rule — a consumer exists only
+while recording — and the gate tests fail without the probe. A double that
+cannot express the failure mode is not a test of it.
+
+### The probe recording is kept when Windows will not release it
+
+LabRecorder holds the recording open past the flush: `shutil.rmtree` failed with
+a sharing violation three seconds after `stop`, and the same file deleted
+cleanly once the process had moved on. Retrying is therefore pointless and
+costs that delay at the start of every session, so `_discard` tries twice and
+then keeps the file, logging at INFO.
+
+INFO rather than WARNING on purpose. It happens on every session on this
+platform, and a warning that always fires is a warning nobody reads. What is
+left behind is a few kilobytes in a directory named `.probe`, which no
+reconciliation confuses with `session.xdf`.

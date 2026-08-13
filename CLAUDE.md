@@ -510,11 +510,26 @@ Required sequence, all before the session is allowed to start:
 2. Confirm the outlet is resolvable on the network via `pylsl.resolve_byprop`
    before calling `update_streams`.
 3. `update_streams`, then `select_all`.
-4. Call `wait_for_consumer()` on the marker outlet to confirm LabRecorder
-   actually attached to it.
+4. Take a **throwaway probe recording**: `start`, confirm with
+   `wait_for_consumer()` that LabRecorder subscribed to the marker outlet and
+   that a file containing the expected streams grew, then `stop` and wait for
+   the flush. Delete the probe.
 5. **Fail loudly and refuse to start** if step 2 or 4 does not succeed. Do not
    warn and continue. A refused session costs minutes; a marker-less recording
    costs the whole session.
+
+Step 4 has to record something, and this is not negotiable downwards to a
+cheaper check. **Selecting a stream in LabRecorder opens no inlet.** `select
+all` sets a checkbox; `lsl::stream_inlet` is constructed in
+`record_from_streaminfo`, which runs on `start`. A consumer therefore cannot
+exist before `start`, and a `wait_for_consumer()` placed between `select all`
+and `start` fails on every machine, forever — as it did on the first hardware
+run. Measured against LabRecorder 1.17.7: no consumer after `update` or after
+`select all`, a consumer 1.0 s after `start`.
+
+Run the same consumer check again at the session's own `start`, before emitting
+`RECORDING_CONFIRMED`. It is a different `start` and the answer can have
+changed.
 
 Assert on *expected* streams by name, never merely that some file is growing.
 
@@ -742,6 +757,14 @@ records that without complaint and no analysis can detect it. See
   before `update`, because LabRecorder cannot select a stream that did not
   exist when it resolved. `build_live_acquisition` is what guarantees it —
   build the outlet first, then the recorder around it.
+- **Subscription is only observable while LabRecorder is recording**, so the
+  gate proves it with a throwaway probe recording and the session's own start
+  proves it again. Nothing may move that check back before a `start`: there it
+  is not a strict test, it is an impossible one.
+- The probe is always stopped and flushed, including when its consumer check
+  fails, and never lands in the session directory alongside a real recording.
+  A probe that Windows will not let us delete is kept and logged at INFO, never
+  a reason to refuse a session.
 - `verify()` runs every step even after one fails, and only then decides. A
   report that stops at the first failure sends the researcher round the loop
   once per problem.
@@ -865,41 +888,13 @@ This applies to every golden file added from here on, not only to
 | P0 | `core/messages.py`, `core/clock.py`, `core/transport/` (tcp + loopback), tests | No | **Done** |
 | P1 | `robot/` + `scripts/run_robot_sim.py` + `scripts/poke_robot.py` | No | **Done** |
 | P2 | `core/state_machine.py`, `core/event_bus.py`, `core/event_log.py`, `core/markers.py`, `experiment/` (config, protocol_def, actions, headless runner), `config/experiment.yaml`, `config/transport.yaml`, integration test | No | **Done** |
-| P3a | `acquisition/` live marker outlet + `lsl_discovery.py` + `labrecorder.py` + `recorder_service.py` | Yes (LSL) | **Code complete; hardware run outstanding** |
-| P3b | `acquisition/xdf_io.py` + `scripts/inspect_session.py` | Yes (LSL) | Next, after P3a's hardware run |
+| P3a | `acquisition/` live marker outlet + `lsl_discovery.py` + `labrecorder.py` + `recorder_service.py` | Yes (LSL) | **Done** (verified on hardware) |
+| P3b | `acquisition/xdf_io.py` + `scripts/inspect_session.py` | Yes (LSL) | Next |
 | P4 | `ui/` on PySide6 + `inputs/` | Yes | |
 | P5 | Soft-timeout warnings, abort path, reconnection, RTT logging, README + `docs/protocol.md` | Partial | |
 | P6 | Swap simulator for the real robot | Yes | |
 
 ## Next task
-
-**P3a is not closed.** The code is written, the suite is green, and the gate has
-been exercised against a synthetic LSL stream — which proves it runs, not that
-it works. The failure it exists to catch is a *timing race*: LabRecorder
-resolves the EEG stream inside its settle window and the marker stream a moment
-after it, records clean EEG with no markers, and nothing complains until
-analysis. A generator on localhost resolves in about 10 ms and cannot reproduce
-that. LabRecorder is not installed on the development machine either.
-
-Before P3a is done, with the real cap connected through LabRecorder over
-whatever the actual link is:
-
-1. Put the cap's real stream name in `config/acquisition.yaml`
-   (`python scripts/list_lsl_streams.py` prints it).
-2. Set `output.root` in `config/experiment.yaml` to a path whose **absolute**
-   form has no whitespace. The shipped `data/sessions` resolves under
-   `OneDrive - ACLARA` on this machine and would be truncated by the RCS.
-3. `python scripts/check_acquisition.py --record 10` — expect every step PASS,
-   exit 0, and a growing, flushed XDF.
-4. Provoke the race in both directions: start the cap a few seconds *after* the
-   runner, and the runner a few seconds after the cap. Confirm the gate
-   **refuses** — exit 3, `[FAIL]` on the marker line — rather than warning and
-   recording.
-5. Then one full session against the simulator with a real recording:
-   `python scripts/run_robot_sim.py` in one terminal,
-   `python scripts/run_experiment.py` in another.
-
-Report what happened, then mark P3a done and take up **P3b**.
 
 **P3b.** Read a session back and prove the two records agree.
 
@@ -918,3 +913,17 @@ Report what happened, then mark P3a done and take up **P3b**.
   avoid; identity is the message `id` and the row's `seq`, never the time.
 - Filter markers with `MarkerCodec.matches()` on decoded fields. Never by
   prefix.
+
+**The counts do not match one-to-one, and must not be made to.** The first
+hardware session recorded 56 rows in `events.jsonl` and 34 markers in the XDF.
+That is correct: the recording starts at `STARTING_RECORDING`, part-way through
+the session, so every event before `RECORDING_CONFIRMED` exists only in the
+event log. Reconciliation compares the markers against the events **from the
+recording's start onwards**, and a mismatch *within* that window is the failure
+worth reporting. A reconciliation that reported 56 vs 34 as an error would be
+wrong, and one that "fixed" it by dropping event-log rows would be worse.
+
+That session is on disk as a fixture to develop against:
+`C:\emorobots-data\sessions\hw_p3a_01`. It contains 17 adjacent same-timestamp
+marker pairs, so a dedup-by-timestamp bug will show up immediately, and every
+marker's timestamp equals its event's `at` exactly.
