@@ -207,8 +207,35 @@ class Epochs:
         return int(self.data.shape[0])
 
 
-def load_streams(path: str | Path, **kwargs: Any) -> list[dict[str, Any]]:
-    """Load an XDF file and return its streams, unmodified.
+def load_streams(
+    path: str | Path,
+    *,
+    synchronize_clocks: bool = False,
+    dejitter_timestamps: bool = False,
+    **kwargs: Any,
+) -> list[dict[str, Any]]:
+    """Load an XDF file and return its streams, with timestamps **as recorded**.
+
+    Both of pyxdf's rewriting passes are off by default, which is the opposite
+    of its own defaults and is a deliberate choice.
+
+    ``synchronize_clocks`` maps each stream onto a common clock using the offset
+    measurements LabRecorder took. Across two machines that is essential. Here
+    every stream is stamped from one process's ``local_clock`` on one machine,
+    so there is nothing to correct — and the correction is not free: measured on
+    the first hardware session it moved every marker by 11 to 16 microseconds, which is
+    enough to break the exact equality between a marker and its
+    ``events.jsonl`` row that the whole timestamp chain is built to guarantee.
+    Turning it on to reconcile would mean comparing a rewritten number against
+    the original and calling the difference a fault.
+
+    ``dejitter_timestamps`` replaces regular streams' timestamps with a
+    regression line. That is a reasonable thing to want for analysis and a bad
+    default for verification: it would move epoch onsets away from the instants
+    that were actually recorded.
+
+    Pass either explicitly when the setup earns it — a second machine, or an
+    analysis that wants smoothed sample times.
 
     Deliberately not indexed by type. ``by_type[...][0]`` is the shape that
     invites picking the first of two amplifiers; :func:`select_stream` is the
@@ -218,7 +245,12 @@ def load_streams(path: str | Path, **kwargs: Any) -> list[dict[str, Any]]:
     if not target.exists():
         raise XdfError(f"No XDF file at {target}")
     try:
-        streams, _header = pyxdf.load_xdf(str(target), **kwargs)
+        streams, _header = pyxdf.load_xdf(
+            str(target),
+            synchronize_clocks=synchronize_clocks,
+            dejitter_timestamps=dejitter_timestamps,
+            **kwargs,
+        )
     except Exception as error:  # pyxdf raises a variety of bare exceptions
         raise XdfError(f"Could not read {target}: {error}") from error
     if not streams:
