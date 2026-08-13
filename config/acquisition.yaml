@@ -17,7 +17,7 @@ streams:
   #
   # Set this to what the cap's LSL driver actually publishes. Check with:
   #     python scripts/list_lsl_streams.py
-  eeg_name: EMOROBOTS_EEG
+  eeg_name: X.on-102808-0117
 
   markers:
     # This outlet is created by the runner. LabRecorder must resolve it BEFORE
