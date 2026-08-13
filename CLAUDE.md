@@ -790,6 +790,14 @@ records that without complaint and no analysis can detect it. See
   over `LoopbackTransport` asserting the full event sequence against a golden file.
 - No `time.sleep()` in library code — only in the simulator playback loop and CLI
   entry points.
+- **A script that writes files by default has its output path in `.gitignore`,
+  in the same commit that adds the script.** Not afterwards: the window between
+  the two is exactly when the generated file gets committed by a `git add -A`,
+  and a recording or a report in the history is noise nobody removes later.
+  This covers recordings, reports, caches, generated data and logs — whether
+  the default is a fixed path or a pattern like `gatecheck_<timestamp>/`.
+  `data/` and `*.xdf` already cover the session outputs; anything new needs its
+  own line.
 
 ### Golden files compare names, order and payloads only
 
