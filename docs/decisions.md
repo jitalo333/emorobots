@@ -353,3 +353,69 @@ INFO rather than WARNING on purpose. It happens on every session on this
 platform, and a warning that always fires is a warning nobody reads. What is
 left behind is a few kilobytes in a directory named `.probe`, which no
 reconciliation confuses with `session.xdf`.
+
+### The bench moved out of the versioned config files
+
+Two values had been committed that describe this room and no other: the output
+root `C:/emorobots-data/sessions`, and the amplifier's stream name
+`X.on-102808-0117`. Both are the same category of mistake as putting the conda
+interpreter path in CLAUDE.md — the file is handed to the robot team, who have
+a different amplifier, a different drive, and no reason to receive ours.
+
+They now live in `config/experiment.local.yaml` and
+`config/acquisition.local.yaml`: gitignored, created by copying the versioned
+`.example` templates beside them, and merged over the versioned files key by
+key. Both loaders take `local=False`, which the test suite uses — otherwise the
+suite would behave differently on a machine that happens to have an overlay,
+and the failure would surface on somebody else's clone in a test they never
+touched.
+
+The merge is deep rather than shallow. An overlay that sets `output.root` must
+not delete the rest of the `output` section, and a shallow `update()` would do
+exactly that: silently, and only for the person who wrote the overlay.
+
+The two placeholders left behind fail loudly rather than plausibly.
+`acquisition.yaml` ships `SET_ME_IN_acquisition.local.yaml` as the stream name,
+which no amplifier publishes, so a clone that skips the setup step is refused by
+the gate with the file to edit named in the message. `experiment.yaml` keeps the
+working relative default `data/sessions`, because a placeholder there would
+break `--no-lsl` runs and the suite, which never touch LabRecorder — and the
+absolute-path whitespace check already refuses a real recording that inherited
+spaces from the directory it was resolved against.
+
+`session_metadata.json` gained `config_local_path` and `config_local_sha256`.
+Without them the recorded hash would describe a configuration the session did
+not run, and the values that differ are precisely the ones nobody can look up
+later: untracked, and specific to a bench that may have been rebuilt since.
+
+### The race was not reproduced, and could not be, once it was fixed
+
+P3a's closing criterion asked for the slow-resolution race to be provoked in
+both directions — start the cap a few seconds after the runner, and the runner
+after the cap — and for the gate to refuse each time. That was not done
+literally, and this records why, so nobody later reads the checklist against the
+history and concludes a step was skipped.
+
+The race the criterion describes is a window: LabRecorder resolves its stream
+list while the marker outlet does not yet exist, records EEG alone, and nothing
+notices. The fix closes that window by construction rather than by detecting it.
+`build_live_acquisition` creates the marker outlet **before** the recorder that
+drives `update`, so by the time LabRecorder is asked to resolve anything, the
+outlet has already been on the network — no ordering of cap, runner and
+LabRecorder can produce the interleaving the criterion asks for. Provoking it
+would require deliberately building the layer in the wrong order, which tests a
+configuration the composition root cannot produce.
+
+What replaced it is stronger evidence of the same property. The gate now takes a
+probe recording and refuses unless LabRecorder actually subscribed to the marker
+outlet, which is the *symptom* the race would have caused, whatever its cause —
+a slow network, a firewall, a restarted LabRecorder, a stream list resolved at
+an unlucky moment. On hardware the negative paths all refuse with exit 3 and the
+failing step named: EEG stream missing, RCS unreachable, and nothing subscribed.
+The positive path was confirmed end to end, with both streams in the XDF.
+
+The unsatisfiable-check lesson applies here too. A criterion phrased as
+"reproduce the bug" can become impossible to satisfy the moment the bug is fixed
+structurally, and a phase should not be held open waiting for it. What matters
+is whether the property holds, not whether the original symptom can still be
+staged.

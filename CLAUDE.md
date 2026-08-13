@@ -290,6 +290,8 @@ emorobots/
 ├── README.md
 ├── config/
 │   ├── acquisition.yaml      # stream names, RCS endpoint, gate timeouts
+│   ├── *.local.yaml          # per-machine overrides, gitignored; templates
+│   │                         # are versioned as *.local.yaml.example
 │   ├── experiment.yaml       # trials, warn thresholds, key map, output paths
 │   ├── playlist.yaml         # per-stimulus duration and milestone generation
 │   └── transport.yaml        # host, port, backend
@@ -844,6 +846,15 @@ This applies to every golden file added from here on, not only to
 - Run the tests at the end of each phase and show the output.
 - Ask before implementing anything ambiguous. Never guess at experiment semantics.
 - Flag every timing-sensitive assumption explicitly.
+- **A value that describes one machine goes in `config/*.local.yaml`**, not in
+  a versioned config file. Those overlays are gitignored and merged over the
+  versioned file; a `*.local.yaml.example` template is committed beside each.
+  The versioned files carry the study and a placeholder, and the placeholder
+  must fail loudly rather than plausibly: `acquisition.yaml` ships a stream
+  name no amplifier publishes, so a clone that skips the setup step is refused
+  by the gate instead of recording the wrong source. Machine-specific facts are
+  documented in `docs/setup-windows.md` for the same reason this file is not the
+  place for them — it is handed to the robot team.
 - **Keep this file a specification, not a changelog.** At the end of every
   phase, only what future code could violate belongs here — invariants,
   constraints, rules. The narrative of how a decision was reached, what was

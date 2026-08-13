@@ -65,6 +65,45 @@ with a UTF-8 BOM, which matters when piping a command script into
 `scripts/poke_robot.py`. That case is already handled; see
 [docs/decisions.md](decisions.md).
 
+## Machine-local configuration
+
+Two values are true of this bench and of nothing else: where recordings go, and
+what the amplifier calls itself. Neither belongs in a versioned config file —
+the same reason the interpreter path lives in this document rather than in
+CLAUDE.md. They go in two untracked overlays, created by copying the templates
+beside them:
+
+```bash
+cp config/experiment.local.yaml.example config/experiment.local.yaml
+cp config/acquisition.local.yaml.example config/acquisition.local.yaml
+```
+
+Each is merged over its versioned counterpart, key by key and section by
+section, so write only what differs. `config/*.local.yaml` is gitignored; the
+`.example` templates are versioned. The runner logs which keys an overlay
+changed, and `session_metadata.json` records the overlay's SHA-256 alongside
+the versioned file's, so a session can always be traced to the configuration
+that produced it.
+
+On this machine the two overlays hold:
+
+```yaml
+# config/experiment.local.yaml
+output:
+  root: C:/emorobots-data/sessions
+```
+
+```yaml
+# config/acquisition.local.yaml
+streams:
+  eeg_name: X.on-102808-0117
+```
+
+Forgetting either is safe. The versioned `acquisition.yaml` ships the
+placeholder `SET_ME_IN_acquisition.local.yaml`, which no amplifier publishes,
+so the gate refuses with exit 3 and names the file to edit. A `root` that still
+resolves under a path with spaces is refused the same way.
+
 ## The output root must live outside OneDrive
 
 LabRecorder's remote-control `filename` command is plain text split on
@@ -79,8 +118,9 @@ C:\Users\alonso.valderrama.ex\OneDrive - ACLARA\Desktop\emorobots\...
 ```
 
 — which does. A real recording on this machine therefore needs an absolute root
-with no spaces in it. Set `output.root` in `config/experiment.yaml` to
-something like:
+with no spaces in it. Set `output.root` in **`config/experiment.local.yaml`**
+(not in the versioned `experiment.yaml`, whose relative default is deliberate
+and is fine for `--no-lsl` runs and the test suite):
 
 ```yaml
 output:
@@ -102,7 +142,7 @@ GUI), and confirm the port answers:
 ```
 
 That also prints every LSL stream on the network, which is where the cap's
-exact stream name for `config/acquisition.yaml` comes from. The recorder
+exact stream name for `config/acquisition.local.yaml` comes from. The recorder
 resolves EEG **by name** and refuses to choose between two candidates.
 
 ## Checking the acquisition gate
