@@ -419,3 +419,71 @@ The unsatisfiable-check lesson applies here too. A criterion phrased as
 structurally, and a phase should not be held open waiting for it. What matters
 is whether the property holds, not whether the original symptom can still be
 staged.
+
+## P3b — reading a session back
+
+### pyxdf's clock synchronisation broke the timestamp invariant
+
+The first run of `inspect_session.py` against the hardware session reported all
+34 pairs matched and all 34 disagreeing on their timestamps, by 11 to 16
+microseconds each. The alignment was right and the timestamps were wrong, which
+is a suspicious combination: the marker and the log line are written from a
+single variable in `EventRecorder.record`, so they cannot differ.
+
+They did not. `pyxdf.load_xdf` defaults to `synchronize_clocks=True`, which
+applies the clock-offset measurements LabRecorder records between the recording
+host and each stream's host, and that rewrote every marker timestamp by a few
+microseconds. Across two machines the correction is essential. Here every
+stream is stamped from one process's `local_clock` on one machine, so there is
+nothing to correct and the correction is pure noise — noise that happens to
+destroy the one equality this system guarantees end to end.
+
+`load_streams` therefore turns off both of pyxdf's rewriting passes.
+`dejitter_timestamps` is off for the same class of reason: it replaces a
+regular stream's timestamps with a regression line, which would move epoch
+onsets away from the instants actually recorded. Both are parameters, so a
+genuinely multi-host setup can opt in.
+
+The check stayed exact rather than gaining a tolerance to hide this. An exact
+comparison found a real rewrite within seconds of first running; a tolerance of
+"a few microseconds" would have swallowed it and every future one. There is a
+`--timestamp-tolerance`, defaulting to 0, for a setup that earns it.
+
+### Undecodable markers are a category, not a subtraction
+
+A marker whose text will not decode has no name to match on. The tempting
+implementation drops it, which makes the event behind it appear as an event
+with no marker — putting a corrupt payload and a lost marker sample on the same
+line of the report, with very different causes and fixes.
+
+Instead an undecodable marker consumes its position in the alignment, the event
+it lands on is reported as *attributed to* it, and both counts are printed
+separately. Attribution is positional and is labelled as such, because without
+a name it is an inference rather than a match.
+
+### The anchor has three outcomes, and two of them refuse
+
+The reconciliation window starts at `RECORDING_CONFIRMED`. That event can be
+missing — a session that never got a confirmed recording — or appear more than
+once, which is what a session that stalled and was started again looks like.
+
+Neither is resolved by guessing. Falling back to "the start of the file" would
+produce a report full of events without markers, reading as catastrophic data
+loss rather than as a session that never recorded; picking the first of two
+would reconcile against whichever recording happened to come first. Both are
+`AnchorStatus` values with their own message and exit code 3, and `--anchor-seq`
+is how a reader chooses. Verified against the hardware session by removing and
+by duplicating the anchor.
+
+### What the window's ends mean
+
+Events before the anchor and after the last matched marker are reported, but
+they are not faults: recording starts part-way through a session and stops
+before it ends. The first hardware session has 12 events before and 10 after,
+against 34 markers and 56 rows, and is completely healthy.
+
+The end of the window is the *last matched marker* rather than
+`RECORDING_STOPPED`. LabRecorder stops writing at `stop`, so the last few
+events before that signal may legitimately have no marker — a race, not a lost
+sample. Anchoring the end on the last marker makes a gap in the middle the only
+thing reported, which is the only thing that is genuinely wrong.

@@ -317,6 +317,7 @@ emorobots/
 │   │   ├── marker_outlet.py
 │   │   ├── labrecorder.py
 │   │   ├── xdf_io.py
+│   │   ├── session_report.py    # events.jsonl vs the XDF marker stream
 │   │   └── recorder_service.py
 │   ├── ui/
 │   │   ├── eeg_view.py
@@ -345,10 +346,9 @@ emorobots/
 ```
 
 That is the target. What exists today is all of `core/`, all of `experiment/`,
-`robot/`, `acquisition/` except `xdf_io.py`, every script except
-`inspect_session.py`, all four config files, and `tests/`, which also holds
-`helpers.py` for shared test utilities and `golden/` for golden files. `ui/`
-and `inputs/` arrive with their phases.
+`robot/`, all of `acquisition/`, every script, all four config files, and
+`tests/`, which also holds `helpers.py` for shared test utilities and `golden/`
+for golden files. `ui/` and `inputs/` arrive with their phases.
 
 ## Concurrency model
 
@@ -799,6 +799,34 @@ records that without complaint and no analysis can detect it. See
   and inside the layer that must stay buildable without `acquisition/`. See
   [docs/decisions.md](docs/decisions.md).
 
+### Reading a session back (`xdf_io.py`, `session_report.py`)
+
+- **The two record counts are not equal and must never be made equal.**
+  Recording starts at `RECORDING_CONFIRMED` and stops before the session ends,
+  so `events.jsonl` is a superset of the marker stream by construction: the
+  first hardware session is 56 rows against 34 markers and is healthy. Only the
+  span between the anchor and the last matched marker is checked.
+- Reconciliation matches on **recorded order and event name**, never on
+  timestamps, which are used solely to verify a pair already made. A burst
+  sharing one stamp is N events; the first hardware session contains 17 such
+  adjacent pairs.
+- **`RECORDING_CONFIRMED` missing or duplicated are explicit outcomes**, not
+  fallbacks. Neither may be resolved by picking an occurrence or by defaulting
+  the window to the whole file; `--anchor-seq` is how a reader chooses.
+- **An undecodable marker is its own category** and never counted as an event
+  without a marker. It consumes its position in the alignment and the event it
+  lands on is reported as *attributed*, so a corrupt payload and a lost marker
+  sample can never present as the same number.
+- `load_streams` reads timestamps **as recorded**: pyxdf's `synchronize_clocks`
+  and `dejitter_timestamps` are both off by default. Every stream here is
+  stamped on one machine, and the correction moved every marker by tens of
+  microseconds — enough to break the exact marker/`events.jsonl` equality the
+  timestamp chain guarantees. Turning it on to reconcile compares a rewritten
+  number against the original it was rewritten from.
+- `effective_rate` and `completeness` are both derived from intervals, so a
+  perfect recording reads exactly 100%. Epoch windows stay sized from the
+  nominal rate, and `Epochs.effective_rate` records what was measured.
+
 ## Coding standards
 
 - Python 3.11+, `from __future__ import annotations`, type hints on all public
@@ -900,41 +928,42 @@ This applies to every golden file added from here on, not only to
 | P1 | `robot/` + `scripts/run_robot_sim.py` + `scripts/poke_robot.py` | No | **Done** |
 | P2 | `core/state_machine.py`, `core/event_bus.py`, `core/event_log.py`, `core/markers.py`, `experiment/` (config, protocol_def, actions, headless runner), `config/experiment.yaml`, `config/transport.yaml`, integration test | No | **Done** |
 | P3a | `acquisition/` live marker outlet + `lsl_discovery.py` + `labrecorder.py` + `recorder_service.py` | Yes (LSL) | **Done** (verified on hardware) |
-| P3b | `acquisition/xdf_io.py` + `scripts/inspect_session.py` | Yes (LSL) | Next |
-| P4 | `ui/` on PySide6 + `inputs/` | Yes | |
+| P3b | `acquisition/xdf_io.py` + `scripts/inspect_session.py` | Yes (LSL) | **Done** (verified on hardware) |
+| P4 | `ui/` on PySide6 + `inputs/` | Yes | Next |
 | P5 | Soft-timeout warnings, abort path, reconnection, RTT logging, README + `docs/protocol.md` | Partial | |
 | P6 | Swap simulator for the real robot | Yes | |
 
 ## Next task
 
-**P3b.** Read a session back and prove the two records agree.
+**P4 — the GUI, on PySide6, and the input layer.**
 
-- `acquisition/xdf_io.py` — XDF loading, the completeness report, and
-  marker-locked epoching, refactored from `prototypes/test_eeg1.py`. Carry in
-  the fixes already decided: `effective_rate` and `completeness` made
-  consistent (the prototype reads slightly over 100%), an explicit warning when
-  the effective and nominal rates differ by more than 1%, the measured
-  effective rate recorded alongside the epochs, and a refusal to take
-  `by_type["EEG"][0]` when more than one candidate is present.
-- `scripts/inspect_session.py` — the reconciliation: the event count in
-  `events.jsonl` against the marker count in the XDF. **This is where
-  non-decreasing arrival stamps first bite.** A burst of markers delivered in
-  one `recv()` shares a timestamp and must reconcile as N events, not as one.
-  Deduplicating by timestamp anywhere in this script is the specific bug to
-  avoid; identity is the message `id` and the row's `seq`, never the time.
-- Filter markers with `MarkerCodec.matches()` on decoded fields. Never by
-  prefix.
+Everything below the GUI is now in place and verified against real hardware, so
+P4 is the first phase whose deliverable a researcher actually looks at.
 
-**The counts do not match one-to-one, and must not be made to.** The first
-hardware session recorded 56 rows in `events.jsonl` and 34 markers in the XDF.
-That is correct: the recording starts at `STARTING_RECORDING`, part-way through
-the session, so every event before `RECORDING_CONFIRMED` exists only in the
-event log. Reconciliation compares the markers against the events **from the
-recording's start onwards**, and a mismatch *within* that window is the failure
-worth reporting. A reconciliation that reported 56 vs 34 as an error would be
-wrong, and one that "fixed" it by dropping event-log rows would be worse.
+- `ui/eeg_view.py` — the scrolling viewer, migrated from
+  `prototypes/live_eeg_viewer.py`. Read the "PySide6 migration notes" section
+  above before starting: fixed gain in microvolts is the **default**, the
+  per-window z-score is an explicit toggle, a per-channel RMS readout in
+  microvolts updates about once a second, and `nominal_srate == 0` must fall
+  back to a timestamp-driven buffer rather than silently producing an empty
+  one. Stream resolution comes from `acquisition/lsl_discovery.py`, which
+  already resolves by name and refuses to guess between two amplifiers.
+- `ui/status_panel.py`, `ui/event_console.py`, `ui/main_window.py` — the state,
+  the stall alarm turning red, the event feed, and the drain-loop jitter
+  counter the concurrency model calls for.
+- `inputs/key_map.py`, `inputs/qt_key_source.py` — numpad `1`/`2`/`3` gated on
+  `KeypadModifier`, `SPACE` to advance, double `ESC` inside 2 s to abort with a
+  banner on the first press. The key map is already in `config/experiment.yaml`.
 
-That session is on disk as a fixture to develop against:
-`C:\emorobots-data\sessions\hw_p3a_01`. It contains 17 adjacent same-timestamp
-marker pairs, so a dedup-by-timestamp bug will show up immediately, and every
-marker's timestamp equals its event's `at` exactly.
+Two constraints from earlier phases that P4 is the first code able to break:
+
+- **Key presses are stamped in the Qt handler**, not when the FSM dequeues
+  them. `EventBus.publish_signal` takes `at` keyword-only with no default
+  precisely so this cannot be forgotten.
+- **The 5 ms drain timer must never block.** The EEG viewer runs on its own
+  30 ms timer, and nothing hardware-facing may be called from the FSM thread
+  except `request_start`, `request_stop` and `is_recording`.
+
+A GUI is the first thing here that cannot be fully tested headlessly. Decide
+early what is asserted in CI (key mapping, the abort double-press window, the
+buffer fallback — all pure logic) and what needs a person looking at a screen.
