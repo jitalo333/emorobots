@@ -68,7 +68,7 @@ output:
   # command is plain text split on whitespace, so a path with a space in it is
   # silently truncated and the recording is written somewhere else. Checked at
   # startup.
-  root: data/sessions
+  root: C:/emorobots-data/sessions
   events_jsonl: events.jsonl
   events_csv: events.csv
   metadata: session_metadata.json
