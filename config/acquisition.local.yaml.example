@@ -1,0 +1,42 @@
+# Machine-local acquisition settings. COPY THIS FILE to acquisition.local.yaml
+# (drop the .example) and edit it. That copy is gitignored and never leaves
+# this machine.
+#
+#     cp config/acquisition.local.yaml.example config/acquisition.local.yaml
+#
+# It is merged on top of config/acquisition.yaml, key by key and section by
+# section, so you write only what differs here. Everything you leave out keeps
+# the versioned value, and the versioned file stays identical for everyone who
+# clones this repository — including the robot team, who have a different
+# amplifier in a different room.
+#
+# Which values belong here: anything true of this bench rather than of the
+# study. The amplifier's stream name. A LabRecorder on another host. A settle
+# window that has to be longer because this network is slow. Trial counts and
+# warn thresholds are the study and belong in the versioned files.
+#
+# The runner logs which keys this file overrode, and session_metadata.json
+# records its SHA-256, so a session can always be traced back to the exact
+# configuration that produced it.
+
+streams:
+  # What the cap's LSL driver actually publishes, character for character.
+  # Find it with: python scripts/list_lsl_streams.py
+  #
+  # The recorder resolves by name and refuses to choose between two candidates,
+  # so this has to be exact. It is also the one value most likely to change:
+  # some drivers put the serial number in the name, so a replacement amplifier
+  # means editing this line.
+  eeg_name: YOUR_EEG_STREAM_NAME
+
+# Uncomment if LabRecorder is not on this machine, or not on the default port.
+# labrecorder:
+#   host: 127.0.0.1
+#   port: 22345
+
+# Uncomment if the gate refuses on a slow or busy network. Raise settle_s
+# first: it is LabRecorder's own resolution window, and a stream that resolves
+# after it closes is dropped from the recording without a word.
+# timeouts:
+#   settle_s: 4.0
+#   resolve_s: 8.0

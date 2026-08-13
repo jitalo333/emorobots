@@ -99,32 +99,64 @@ class AcquisitionConfig:
         return (self.eeg_stream_name, self.marker_stream.name)
 
 
-def load_acquisition_config(path: str | Path) -> AcquisitionConfig:
+def local_config_path(path: str | Path) -> Path:
+    """The machine-local companion: ``acquisition.yaml`` → ``acquisition.local.yaml``.
+
+    Gitignored. The amplifier's stream name lives there, not in the versioned
+    file: it names one piece of hardware in one room, and everyone else who
+    clones this has a different one.
+    """
+    config = Path(path)
+    return config.with_name(f"{config.stem}.local{config.suffix}")
+
+
+def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    """``overlay`` wins, recursively, keeping siblings.
+
+    A near-copy of ``experiment.config.deep_merge``, and deliberately not an
+    import of it: ``acquisition/`` may not depend on ``experiment/``. Ten lines
+    of dict walking is a cheaper price than that edge.
+    """
+    merged = dict(base)
+    for key, value in overlay.items():
+        current = merged.get(key)
+        if isinstance(current, dict) and isinstance(value, dict):
+            merged[key] = _deep_merge(current, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def load_acquisition_config(
+    path: str | Path, *, local: bool = True
+) -> AcquisitionConfig:
     """Read, validate and freeze ``config/acquisition.yaml``.
+
+    ``config/acquisition.local.yaml`` is merged on top when it exists; pass
+    ``local=False`` for the versioned file alone, so a test does not depend on
+    whether the machine running it happens to have a local file.
 
     A missing file is not an error: every field has a default, and a bench that
     matches them needs no file. A file that exists but is malformed *is* an
     error, because it means somebody tried to change something.
     """
     config_path = Path(path)
-    if not config_path.exists():
+    overlay = _read_optional(local_config_path(config_path)) if local else None
+
+    if not config_path.exists() and overlay is None:
         logger.info("No %s; using built-in acquisition defaults", config_path)
         return AcquisitionConfig()
 
-    try:
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    except OSError as error:
-        raise AcquisitionConfigError(f"Cannot read {config_path}: {error}") from error
-    except yaml.YAMLError as error:
-        raise AcquisitionConfigError(
-            f"{config_path} is not valid YAML: {error}"
-        ) from error
-    if raw is None:
-        return AcquisitionConfig()
-    if not isinstance(raw, dict):
-        raise AcquisitionConfigError(
-            f"{config_path} must be a YAML mapping, got {type(raw).__name__}"
+    raw = _read_optional(config_path) or {}
+    if overlay is not None:
+        logger.info(
+            "Applying machine-local overrides from %s: %s",
+            local_config_path(config_path),
+            sorted(overlay),
         )
+        raw = _deep_merge(raw, overlay)
+    if not raw:
+        return AcquisitionConfig()
 
     defaults = AcquisitionConfig()
     streams = _section(raw, "streams", config_path)
@@ -201,6 +233,25 @@ def load_acquisition_config(path: str | Path) -> AcquisitionConfig:
         config.rcs_port,
     )
     return config
+
+
+def _read_optional(path: Path) -> dict[str, Any] | None:
+    """Parse a YAML mapping, or ``None`` when the file is not there at all."""
+    if not path.exists():
+        return None
+    try:
+        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise AcquisitionConfigError(f"Cannot read {path}: {error}") from error
+    except yaml.YAMLError as error:
+        raise AcquisitionConfigError(f"{path} is not valid YAML: {error}") from error
+    if parsed is None:
+        return {}
+    if not isinstance(parsed, dict):
+        raise AcquisitionConfigError(
+            f"{path} must be a YAML mapping, got {type(parsed).__name__}"
+        )
+    return parsed
 
 
 def _section(raw: dict[str, Any], key: str, path: Path) -> dict[str, Any]:

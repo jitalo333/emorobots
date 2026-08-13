@@ -64,11 +64,22 @@ keys:
     abort_double_press_s: 2.0
 
 output:
-  # MUST NOT CONTAIN WHITESPACE. LabRecorder's remote-control `filename`
+  # MUST NOT CONTAIN WHITESPACE -- and that is checked on the ABSOLUTE path,
+  # not on the value written here. LabRecorder's remote-control `filename`
   # command is plain text split on whitespace, so a path with a space in it is
-  # silently truncated and the recording is written somewhere else. Checked at
-  # startup.
-  root: C:/emorobots-data/sessions
+  # silently truncated and the recording is written somewhere else.
+  #
+  # This relative default is deliberate and is enough for `--no-lsl` runs and
+  # for the test suite, which never touch LabRecorder. It is NOT enough for a
+  # real recording, because it inherits the spaces of whatever directory it is
+  # resolved against -- a clone under "C:/Users/me/OneDrive - Org/..." resolves
+  # to a path full of them.
+  #
+  # SET YOUR OWN ABSOLUTE PATH in config/experiment.local.yaml (gitignored;
+  # copy config/experiment.local.yaml.example). Forgetting is safe: the
+  # acquisition gate refuses the session and names the problem, rather than
+  # recording somewhere unexpected.
+  root: data/sessions
   events_jsonl: events.jsonl
   events_csv: events.csv
   metadata: session_metadata.json

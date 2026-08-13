@@ -22,3 +22,8 @@ gatecheck_*/
 # configurable, so cover the pattern here rather than relying on where it
 # happens to point today.
 .probe/
+
+# Machine-local config overlays: the output root, the amplifier's stream name.
+# The versioned config/*.yaml files carry placeholders and the study; these
+# carry the bench. Templates are versioned as config/*.local.yaml.example.
+config/*.local.yaml

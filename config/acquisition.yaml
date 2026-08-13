@@ -15,9 +15,17 @@ streams:
   # unusable file from the wrong subject. More than one match is an error here,
   # never a choice.
   #
-  # Set this to what the cap's LSL driver actually publishes. Check with:
+  # This is a PLACEHOLDER. One amplifier in one room publishes one name, and
+  # yours is not this one. Set it in config/acquisition.local.yaml (gitignored;
+  # copy config/acquisition.local.yaml.example), so this file stays the same
+  # for everyone who clones the repository, the robot team included.
+  #
+  # Find the real name with:
   #     python scripts/list_lsl_streams.py
-  eeg_name: X.on-102808-0117
+  #
+  # Getting it wrong is safe: the gate refuses the session with "No LSL stream
+  # named ... appeared", rather than recording the wrong source.
+  eeg_name: SET_ME_IN_acquisition.local.yaml
 
   markers:
     # This outlet is created by the runner. LabRecorder must resolve it BEFORE

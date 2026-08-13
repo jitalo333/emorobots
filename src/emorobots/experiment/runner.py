@@ -70,6 +70,7 @@ from emorobots.experiment.config import (
     TransportConfig,
     load_experiment_config,
     load_transport_config,
+    local_config_path,
 )
 from emorobots.experiment.protocol_def import ExperimentState, Signal, build_table
 
@@ -593,6 +594,12 @@ class HeadlessRunner:
             )
 
     def _write_metadata(self) -> None:
+        local_config = (
+            None if self.config_path is None else local_config_path(self.config_path)
+        )
+        if local_config is not None and not local_config.exists():
+            local_config = None
+
         metadata: dict[str, Any] = {
             "session_id": self.session_id,
             "subject_id": self.config.subject_id,
@@ -610,6 +617,13 @@ class HeadlessRunner:
             "git_commit": _git_commit(),
             "config_path": None if self.config_path is None else str(self.config_path),
             "config_sha256": _file_sha256(self.config_path),
+            # The machine-local overlay, when there is one. Recorded separately
+            # rather than folded in: the versioned file's hash alone would
+            # describe a configuration this session did not run, and the values
+            # that differ are exactly the ones nobody can look up later —
+            # untracked, and specific to a bench that may have changed since.
+            "config_local_path": None if local_config is None else str(local_config),
+            "config_local_sha256": _file_sha256(local_config),
             "transport": (
                 None
                 if self.transport_config is None

@@ -1,0 +1,35 @@
+# Machine-local experiment settings. COPY THIS FILE to experiment.local.yaml
+# (drop the .example) and edit it. That copy is gitignored.
+#
+#     cp config/experiment.local.yaml.example config/experiment.local.yaml
+#
+# It is merged on top of config/experiment.yaml, key by key and section by
+# section, so write only what differs. In practice that is one value: where the
+# recordings go.
+#
+# Resist putting the study here. Trial counts, warn thresholds, the key map and
+# the instruction id are the experiment, they belong in the versioned file, and
+# a session whose trial count came from an untracked file is a session nobody
+# can reproduce. The runner logs which keys this file overrode and
+# session_metadata.json records its SHA-256, but that is a record, not a
+# licence.
+
+output:
+  # An ABSOLUTE path whose every component is free of whitespace.
+  #
+  # LabRecorder's remote-control `filename` command is plain text split on
+  # whitespace: one space anywhere in the resolved path truncates it silently,
+  # and the recording is written somewhere you will not think to look. The
+  # check runs on the absolute path, so a tidy-looking relative root is not
+  # enough — under a home directory like "C:/Users/me/OneDrive - Org" it
+  # resolves to something with spaces in it.
+  #
+  # Somewhere near the root of a drive with room on it is the easy answer:
+  #     C:/emorobots-data/sessions
+  #     D:/eeg/sessions
+  #     /home/you/eeg-data/sessions
+  #
+  # Forgetting this is safe. The acquisition gate validates the absolute path
+  # before a session and refuses with the reason, rather than letting a
+  # recording land in the wrong place.
+  root: C:/CHANGE_ME/sessions

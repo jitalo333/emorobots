@@ -41,8 +41,10 @@ __all__ = [
     "SubjectKeyMap",
     "TransportBackend",
     "TransportConfig",
+    "deep_merge",
     "load_experiment_config",
     "load_transport_config",
+    "local_config_path",
 ]
 
 logger = logging.getLogger(__name__)
@@ -164,10 +166,49 @@ class TransportConfig:
 # -- loading -----------------------------------------------------------------
 
 
-def load_experiment_config(path: str | Path) -> ExperimentConfig:
-    """Read, validate and freeze ``config/experiment.yaml``."""
+def local_config_path(path: str | Path) -> Path:
+    """The machine-local companion of a config file: ``x.yaml`` → ``x.local.yaml``.
+
+    Gitignored, and read on top of the versioned file when it exists. It is
+    where a value that is true of *this bench* rather than of the study goes —
+    the output root, the amplifier's stream name — so that the versioned file
+    stays the same for everyone who clones this, including the robot team.
+    """
+    config = Path(path)
+    return config.with_name(f"{config.stem}.local{config.suffix}")
+
+
+def deep_merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> dict[str, Any]:
+    """``overlay`` wins, recursively, without discarding sibling keys.
+
+    A local file that sets only ``output.root`` must not delete the rest of the
+    ``output`` section, which a shallow update would do — silently, and only
+    for the person who wrote the local file.
+    """
+    merged = dict(base)
+    for key, value in overlay.items():
+        current = merged.get(key)
+        if isinstance(current, Mapping) and isinstance(value, Mapping):
+            merged[key] = deep_merge(current, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def load_experiment_config(
+    path: str | Path, *, local: bool = True
+) -> ExperimentConfig:
+    """Read, validate and freeze ``config/experiment.yaml``.
+
+    ``config/experiment.local.yaml`` is merged on top when it exists. Pass
+    ``local=False`` to read the versioned file alone, which is what a test
+    wants: otherwise the suite would behave differently on a machine that has a
+    local file from one that does not.
+    """
     config_path = Path(path)
     raw = _read_mapping(config_path)
+    if local:
+        raw = _apply_local_overlay(raw, config_path)
 
     output = _parse_output(raw, config_path)
     keys = _parse_keys(raw, config_path)
@@ -325,6 +366,26 @@ def _parse_warn_thresholds(raw: dict[str, Any], path: Path) -> dict[str, float]:
             )
         thresholds[state] = float(value)
     return thresholds
+
+
+def _apply_local_overlay(raw: dict[str, Any], config_path: Path) -> dict[str, Any]:
+    """Merge the machine-local file over the versioned one, and say so.
+
+    Logged at INFO with the keys it changed, because a value that comes from an
+    untracked file is exactly the value somebody will later be unable to
+    account for. ``session_metadata.json`` records the local file's hash for
+    the same reason.
+    """
+    overlay_path = local_config_path(config_path)
+    if not overlay_path.exists():
+        return raw
+    overlay = _read_mapping(overlay_path)
+    logger.info(
+        "Applying machine-local overrides from %s: %s",
+        overlay_path,
+        sorted(overlay),
+    )
+    return deep_merge(raw, overlay)
 
 
 def _read_mapping(path: Path) -> dict[str, Any]:

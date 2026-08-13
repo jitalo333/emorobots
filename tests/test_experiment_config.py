@@ -12,8 +12,10 @@ from emorobots.experiment.config import (
     ConfigError,
     ExperimentConfig,
     TransportConfig,
+    deep_merge,
     load_experiment_config,
     load_transport_config,
+    local_config_path,
 )
 from emorobots.experiment.protocol_def import ExperimentState, build_table
 
@@ -221,3 +223,73 @@ def test_a_config_can_be_retargeted_without_mutation(tmp_path):
     assert isinstance(moved, ExperimentConfig)
     assert moved.output.root == tmp_path
     assert config.output.root != tmp_path
+
+
+# -- the machine-local overlay ------------------------------------------------
+
+
+def test_a_local_file_overrides_only_what_it_names(tmp_path):
+    """The bench overrides the study's placeholder, and nothing else moves."""
+    base = write_config(tmp_path)
+    (tmp_path / "experiment.local.yaml").write_text(
+        "output:\n  root: D:/eeg-data/sessions\n", encoding="utf-8"
+    )
+
+    config = load_experiment_config(base)
+
+    assert config.output.root == Path("D:/eeg-data/sessions")
+    # The siblings of the key that was overridden survive. A shallow update
+    # would have deleted them, silently, and only for the person who wrote the
+    # local file.
+    assert config.output.events_jsonl_name == "events.jsonl"
+    assert config.output.metadata_name == "session_metadata.json"
+    assert config.expected_trial_count == 3
+
+
+def test_the_local_file_can_be_ignored(tmp_path):
+    """What the suite uses, so it does not depend on the machine running it."""
+    base = write_config(tmp_path)
+    (tmp_path / "experiment.local.yaml").write_text(
+        "output:\n  root: D:/eeg-data/sessions\n", encoding="utf-8"
+    )
+
+    assert load_experiment_config(base, local=False).output.root == Path(
+        "data/sessions"
+    )
+
+
+def test_a_local_override_is_still_validated(tmp_path):
+    """Being untracked buys no exemption from the whitespace rule."""
+    base = write_config(tmp_path)
+    (tmp_path / "experiment.local.yaml").write_text(
+        'output:\n  root: "C:/My Recordings"\n', encoding="utf-8"
+    )
+
+    with pytest.raises(ConfigError, match="whitespace"):
+        load_experiment_config(base)
+
+
+def test_no_local_file_is_the_normal_case(tmp_path):
+    base = write_config(tmp_path)
+
+    assert load_experiment_config(base).output.root == Path("data/sessions")
+
+
+def test_local_config_path_is_derived_from_the_versioned_one():
+    assert local_config_path(Path("config/experiment.yaml")) == Path(
+        "config/experiment.local.yaml"
+    )
+
+
+def test_deep_merge_replaces_scalars_and_merges_mappings():
+    merged = deep_merge(
+        {"a": 1, "keep": {"x": 1, "y": 2}, "scalar": [1, 2]},
+        {"a": 2, "keep": {"y": 3, "z": 4}, "scalar": [9]},
+    )
+    assert merged == {
+        "a": 2,
+        "keep": {"x": 1, "y": 3, "z": 4},
+        # A list is a value, not a mapping: it is replaced whole rather than
+        # concatenated. Appending would make "override the key map" impossible.
+        "scalar": [9],
+    }

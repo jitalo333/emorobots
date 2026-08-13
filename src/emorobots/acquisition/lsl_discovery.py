@@ -130,8 +130,12 @@ def resolve_by_name(
     if not matches:
         raise StreamNotFoundError(
             f"No LSL stream named {name!r} appeared within {timeout:g}s. Check "
-            f"that the device is publishing and that the name in "
-            f"config/acquisition.yaml matches it exactly."
+            f"that the device is publishing, and that the name matches it "
+            f"exactly — the amplifier's name belongs in the untracked "
+            f"config/acquisition.local.yaml (copy the .example beside it), not "
+            f"in the versioned config/acquisition.yaml, which ships a "
+            f"placeholder. 'python scripts/list_lsl_streams.py' prints the "
+            f"names currently on the network."
         )
     if len(matches) > 1:
         sources = sorted(str(info.source_id()) for info in matches)

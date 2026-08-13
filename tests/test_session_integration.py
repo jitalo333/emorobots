@@ -197,9 +197,15 @@ def make_config(tmp_path: Path):
 
     Loading the real ``config/experiment.yaml`` is deliberate: it makes this
     test fail if the file the researcher edits stops being loadable.
+
+    ``local=False`` is equally deliberate. The machine-local overlay is
+    untracked, so honouring it here would make the suite behave differently on
+    a machine that has one — and the failure would appear on somebody else's
+    clone, in a test they did not touch.
     """
     config = load_experiment_config(
-        Path(__file__).resolve().parents[1] / "config" / "experiment.yaml"
+        Path(__file__).resolve().parents[1] / "config" / "experiment.yaml",
+        local=False,
     )
     return dataclasses.replace(
         config,
