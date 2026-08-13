@@ -10,3 +10,9 @@ build/
 dist/
 data/
 *.xdf
+
+# check_acquisition.py's default --out creates a gatecheck_<timestamp>/
+# directory in the current working directory whenever --out is omitted.
+# *.xdf above only catches the recording inside it -- this catches the
+# whole directory, including session_metadata.json and logs.
+gatecheck_*/
