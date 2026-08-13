@@ -16,3 +16,9 @@ data/
 # *.xdf above only catches the recording inside it -- this catches the
 # whole directory, including session_metadata.json and logs.
 gatecheck_*/
+
+# The acquisition gate's throwaway probe recording. It lives inside the session
+# directory, which is normally outside the repository -- but output.root is
+# configurable, so cover the pattern here rather than relying on where it
+# happens to point today.
+.probe/

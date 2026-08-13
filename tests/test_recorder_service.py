@@ -66,28 +66,43 @@ class FakeInfo:
 
 
 class FakeOutlet:
-    """A ``pylsl.StreamOutlet`` stand-in with a controllable consumer."""
+    """A ``pylsl.StreamOutlet`` stand-in that subscribes only while recording.
 
-    def __init__(self, *, consumer: bool = True) -> None:
-        self.consumer = consumer
+    This models the behaviour that broke the first gate, measured against
+    LabRecorder 1.17.7: selecting a stream opens no inlet, so an outlet gains a
+    consumer on ``start`` and not before. A double that reported a consumer
+    whenever asked would let the original, unsatisfiable sequence pass its own
+    tests — which is exactly what happened.
+    """
+
+    def __init__(self, *, subscribes: bool = True) -> None:
+        self.subscribes = subscribes
+        self.recording = False
         self.pushed: list[tuple[str, float]] = []
 
     def push_sample(self, sample: list[str], timestamp: float) -> None:
         self.pushed.append((sample[0], timestamp))
 
     def wait_for_consumers(self, timeout: float) -> bool:
-        return self.consumer
+        return self.have_consumers()
 
     def have_consumers(self) -> bool:
-        return self.consumer
+        return self.subscribes and self.recording
 
 
 class FakeRcs:
-    """Records the RCS conversation and lets a test choose what the file does."""
+    """Records the RCS conversation and lets a test choose what the file does.
 
-    def __init__(self, *, writes: bool = True) -> None:
+    Holds the outlet so ``start`` and ``stop`` move its consumer state, the way
+    LabRecorder's own inlets do.
+    """
+
+    def __init__(
+        self, *, writes: bool = True, outlet: FakeOutlet | None = None
+    ) -> None:
         self.sent: list[str] = []
         self.writes = writes
+        self.outlet = outlet
         self.path: Path | None = None
         self.flushed = False
 
@@ -111,11 +126,16 @@ class FakeRcs:
 
     def start(self) -> None:
         self.sent.append("start")
+        if self.outlet is not None:
+            self.outlet.recording = True
         if self.writes and self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_bytes(b"XDF:" + b"x" * 64)
 
     def stop(self) -> None:
         self.sent.append("stop")
+        if self.outlet is not None:
+            self.outlet.recording = False
 
     def wait_until_recording(self, path, *, expected_streams, verify_streams, **_):
         missing = list(verify_streams(list(expected_streams)))
@@ -152,18 +172,18 @@ def build_recorder(
     tmp_path: Path,
     *,
     resolvable: tuple[str, ...] = (EEG_NAME, MARKER_NAME),
-    consumer: bool = True,
-    rcs: FakeRcs | None = None,
+    subscribes: bool = True,
     bus: EventBus | None = None,
 ) -> tuple[LabRecorderRecorder, EventBus, FakeRcs]:
     resolve = resolver_for(*resolvable)
+    fake_outlet = FakeOutlet(subscribes=subscribes)
     outlet = LslMarkerOutlet(
         MarkerStreamSpec(name=MARKER_NAME),
-        outlet=FakeOutlet(consumer=consumer),
+        outlet=fake_outlet,
         resolve=resolve,
     )
     event_bus = bus if bus is not None else EventBus()
-    fake_rcs = rcs if rcs is not None else FakeRcs()
+    fake_rcs = FakeRcs(outlet=fake_outlet)
     ticks = iter(range(1, 100000))
     recorder = LabRecorderRecorder(
         bus=event_bus,
@@ -195,7 +215,7 @@ def drain_names(bus: EventBus) -> list[str]:
 # -- the gate ----------------------------------------------------------------
 
 
-def test_gate_passes_when_both_streams_resolve_and_labrecorder_attaches(tmp_path):
+def test_gate_passes_when_the_probe_recording_captures_the_marker_stream(tmp_path):
     recorder, _, rcs = build_recorder(tmp_path)
     try:
         report = recorder.verify()
@@ -206,8 +226,43 @@ def test_gate_passes_when_both_streams_resolve_and_labrecorder_attaches(tmp_path
     assert recorder.is_verified
     assert [step for step, passed in report.checks if not passed] == []
     # The sequence, in the only order that works: the outlet already exists,
-    # then update, then select all, then the consumer check.
+    # then update, then select all, then a recording — because nothing can
+    # subscribe to the outlet until LabRecorder is actually recording.
     assert rcs.sent[:3] == ["connect", "update", "select all"]
+    assert "start" in rcs.sent
+    assert rcs.sent.index("start") < rcs.sent.index("stop")
+
+
+def test_the_probe_recording_is_stopped_flushed_and_deleted(tmp_path):
+    """The gate may never leave LabRecorder recording, or leave a file behind.
+
+    A stray XDF beside a real session is a recording nobody can identify later,
+    and a LabRecorder still running would make the session's own start write
+    into a file nobody expected.
+    """
+    recorder, _, rcs = build_recorder(tmp_path)
+    try:
+        assert recorder.verify().ok
+    finally:
+        recorder.close()
+
+    assert rcs.sent.count("stop") >= 1
+    assert rcs.flushed
+    assert not (tmp_path / ".probe").exists()
+    assert list(tmp_path.glob("*.xdf")) == []
+
+
+def test_the_probe_is_stopped_even_when_nothing_subscribes(tmp_path):
+    recorder, _, rcs = build_recorder(tmp_path, subscribes=False)
+    try:
+        report = recorder.verify()
+    finally:
+        recorder.close()
+
+    assert not report.ok
+    assert "start" in rcs.sent
+    assert "stop" in rcs.sent
+    assert not (tmp_path / ".probe").exists()
 
 
 def test_session_is_refused_when_the_marker_stream_does_not_resolve(tmp_path):
@@ -238,9 +293,12 @@ def test_session_is_refused_when_the_marker_stream_does_not_resolve(tmp_path):
             recorder.verify_or_raise()
 
         # And a caller that ignores the report still cannot start a recording.
+        # The gate's own probe start/stop is already on the wire by here, so
+        # what this asserts is that nothing was added to it.
+        sent_during_gate = list(rcs.sent)
         recorder.request_start("s1", at=1.0)
         assert drain_names(bus) == [RecordingSignal.RECORDING_FAILED.value]
-        assert "start" not in rcs.sent
+        assert rcs.sent == sent_during_gate
     finally:
         recorder.close()
 
@@ -250,23 +308,56 @@ def test_session_is_refused_when_labrecorder_never_attaches_to_the_markers(tmp_p
 
     This is the slow-resolution race: the marker outlet is on the network by
     the time we look, and was not by the time LabRecorder's settle window
-    closed. Everything except the consumer check passes, and the recording
-    would still have no markers in it.
+    closed. Everything except the subscription passes, and the recording would
+    still have no markers in it.
     """
-    recorder, bus, rcs = build_recorder(tmp_path, consumer=False)
+    recorder, bus, rcs = build_recorder(tmp_path, subscribes=False)
     try:
         report = recorder.verify()
 
         assert not report.ok
         assert dict(report.checks)["marker stream resolvable"] is True
         assert dict(report.checks)["update + select all"] is True
-        assert dict(report.checks)["LabRecorder attached to the marker stream"] is False
-        assert any("Nothing subscribed" in problem for problem in report.problems)
+        assert (
+            dict(report.checks)["LabRecorder records the marker stream (probe)"]
+            is False
+        )
+        assert any("never subscribed" in problem for problem in report.problems)
         assert any("Refusing to start" in problem for problem in report.problems)
 
+        sent_during_gate = list(rcs.sent)
         recorder.request_start("s1", at=1.0)
         assert drain_names(bus) == [RecordingSignal.RECORDING_FAILED.value]
-        assert "start" not in rcs.sent
+        # No session recording was started: the only `start` on the wire is the
+        # gate's own probe, which it stopped again.
+        assert rcs.sent == sent_during_gate
+    finally:
+        recorder.close()
+
+
+def test_the_real_start_refuses_when_the_marker_stream_has_no_subscriber(tmp_path):
+    """The check runs again at the session's own start, not only at the gate.
+
+    Regression for the failure found on hardware: LabRecorder subscribes on
+    `start` and never before it, so this is where a session that would record
+    EEG alone is actually caught. The gate proved it once, minutes earlier;
+    LabRecorder can be restarted in between.
+    """
+    recorder, bus, rcs = build_recorder(tmp_path)
+    try:
+        assert recorder.verify().ok
+
+        # LabRecorder comes back without our marker stream in its list.
+        rcs.outlet.subscribes = False
+        recorder.request_start("s1", at=1.0)
+
+        assert wait_until(lambda: bus.pending > 0)
+        arrivals = bus.drain()
+        assert [a.name for a in arrivals] == [RecordingSignal.RECORDING_FAILED.value]
+        assert "no markers" in arrivals[0].payload["reason"]
+        assert not recorder.is_recording()
+        # And the half-started recording was not left running.
+        assert rcs.sent[-1] == "stop"
     finally:
         recorder.close()
 
@@ -378,6 +469,7 @@ def test_a_stalled_recording_is_reported_once_and_changes_nothing(tmp_path):
     recorder, bus, rcs = build_recorder(tmp_path)
     try:
         assert recorder.verify().ok
+        stops_after_gate = rcs.sent.count("stop")  # the probe's own stop
         recorder.request_start("s1", at=1.0)
         assert wait_until(lambda: bus.pending > 0)
         bus.drain()
@@ -390,7 +482,7 @@ def test_a_stalled_recording_is_reported_once_and_changes_nothing(tmp_path):
         )
         # Still recording: STALLED reports, it never acts.
         assert recorder.is_recording()
-        assert rcs.sent.count("stop") == 0
+        assert rcs.sent.count("stop") == stops_after_gate
     finally:
         recorder.close()
 

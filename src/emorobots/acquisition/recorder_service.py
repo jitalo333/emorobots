@@ -26,13 +26,27 @@ session is allowed to begin:
 2. confirm it is resolvable on the network, and resolve the EEG stream by name;
 3. ``update``;
 4. ``select all``;
-5. ``wait_for_consumer()`` on the marker outlet — proof that LabRecorder
-   actually attached to it, not merely that it could have.
+5. take a **throwaway probe recording** — ``start``, confirm LabRecorder
+   subscribed to the marker outlet and that a file with both streams grew,
+   ``stop``, wait for the flush, delete it.
+
+Step 5 has to record something, because selecting a stream in LabRecorder opens
+no inlet: ``select all`` sets a checkbox, and ``lsl::stream_inlet`` is
+constructed in ``record_from_streaminfo``, which runs on ``start``. A consumer
+cannot exist before then, so asking for one earlier asks for the impossible —
+measured against LabRecorder 1.17.7, where the outlet gained its consumer 1.0 s
+after ``start`` and none at all before it. The probe is strictly better
+evidence anyway: it also proves the output root is writable and that both
+streams reach the file.
 
 A failure at 2 or 5 **refuses the session**. It does not warn and continue.
 That trade is deliberate and it is not close: a refused session costs the
 minutes it takes to fix the stream, and a marker-less recording costs the
 session, the subject's time, and the trip.
+
+The same consumer check runs again at the real ``start`` in
+:meth:`_start_recording`, because that is a different ``start`` and the answer
+can have changed since the gate ran.
 
 The gate cannot be skipped by accident either: :meth:`request_start` before a
 passing :meth:`verify` posts ``RECORDING_FAILED`` and starts nothing.
@@ -48,6 +62,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import shutil
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -277,20 +292,85 @@ class LabRecorderRecorder:
         # 5. The one that matters: LabRecorder actually attached to the marker
         #    outlet. Everything above can pass while this fails, and that is
         #    exactly the silent loss this phase exists to close.
+        #
+        #    It takes a throwaway recording to establish, because selecting a
+        #    stream in LabRecorder opens no inlet: `select all` sets a checkbox,
+        #    and `lsl::stream_inlet` is constructed in `record_from_streaminfo`,
+        #    which runs on `start`. Asking for a consumer before `start` asks
+        #    for something that cannot exist yet. See docs/decisions.md.
         attached = False
         if selected:
-            attached = self._outlet.wait_for_consumer(self._config.consumer_timeout_s)
-            if not attached:
-                problems.append(
-                    f"Nothing subscribed to the marker stream {marker_name!r} "
-                    f"within {self._config.consumer_timeout_s:g}s of 'select "
-                    f"all'. LabRecorder resolved its stream list without this "
-                    f"stream in it, so the session would have recorded EEG "
-                    f"alone. Refusing to start."
-                )
-        checks.append(("LabRecorder attached to the marker stream", attached))
+            attached, probe_problems = self._probe_recording()
+            problems.extend(probe_problems)
+        checks.append(("LabRecorder records the marker stream (probe)", attached))
 
         return self._finish_verification(problems, checks, streams)
+
+    def _probe_recording(self) -> tuple[bool, list[str]]:
+        """Record for a moment into a throwaway file, and prove what happened.
+
+        This is the only way to know, before a session, that the marker stream
+        will be in the recording — and it proves more than the check it
+        replaces. A passing probe means LabRecorder subscribed to the marker
+        outlet, the output root is writable, and a file with both streams
+        actually grew. All of that is otherwise discovered with a subject in
+        the cap.
+
+        The probe is always stopped and flushed, including when the consumer
+        check fails, and its file is deleted afterwards. It never lands in the
+        session directory: a stray XDF beside a real one is a recording nobody
+        can identify later.
+        """
+        problems: list[str] = []
+        marker_name = self._config.marker_stream.name
+        probe_dir = self._session_dir / self._config.probe_dir_name
+        attached = False
+        try:
+            probe_dir.mkdir(parents=True, exist_ok=True)
+            validate_rcs_path(probe_dir, what="probe directory")
+            path = self._rcs.set_filename(
+                root=probe_dir, template=self._config.probe_recording_name
+            )
+            self._rcs.start()
+            try:
+                attached = self._outlet.wait_for_consumer(
+                    self._config.consumer_timeout_s
+                )
+                if not attached:
+                    problems.append(
+                        f"LabRecorder started recording but never subscribed to "
+                        f"the marker stream {marker_name!r} within "
+                        f"{self._config.consumer_timeout_s:g}s. It resolved its "
+                        f"stream list without this stream in it, so the session "
+                        f"would have recorded EEG alone. Refusing to start."
+                    )
+                else:
+                    self._rcs.wait_until_recording(
+                        path,
+                        expected_streams=self._config.expected_stream_names,
+                        verify_streams=self._missing_streams,
+                        appear_timeout_s=self._config.file_appear_timeout_s,
+                        growth_timeout_s=self._config.growth_timeout_s,
+                        min_growth_bytes=self._config.min_growth_bytes,
+                    )
+            finally:
+                # Whatever the probe found, LabRecorder must not be left
+                # recording. A gate that could leave one running would be worse
+                # than no gate: the session's own start would then write into a
+                # file nobody expected.
+                self._rcs.stop()
+                if path is not None:
+                    self._rcs.wait_until_flushed(
+                        path,
+                        timeout_s=self._config.flush_timeout_s,
+                        quiet_s=self._config.flush_quiet_s,
+                    )
+        except LabRecorderError as error:
+            attached = False
+            problems.append(f"The probe recording failed: {error}")
+        finally:
+            _discard(probe_dir)
+        return attached, problems
 
     def verify_or_raise(self) -> VerificationReport:
         """:meth:`verify`, but a failure raises :class:`RecordingRefused`."""
@@ -443,6 +523,22 @@ class LabRecorderRecorder:
                 root=directory, template=self._config.recording_name
             )
             self._rcs.start()
+
+            # The gate proved this once, minutes ago, with a probe recording.
+            # It is checked again here because it is a different `start`, and
+            # the answer can have changed: LabRecorder may have been restarted,
+            # the stream list re-resolved without the marker outlet in it, or
+            # the network changed underneath. This is the check that stands
+            # between a session and an XDF with clean EEG and no markers, and
+            # it costs a second when it passes.
+            if not self._outlet.wait_for_consumer(self._config.consumer_timeout_s):
+                raise LabRecorderError(
+                    f"LabRecorder is recording but nothing subscribed to the "
+                    f"marker stream {self._config.marker_stream.name!r} within "
+                    f"{self._config.consumer_timeout_s:g}s of 'start'. This "
+                    f"recording would contain EEG and no markers."
+                )
+
             confirmed = self._rcs.wait_until_recording(
                 path,
                 expected_streams=self._config.expected_stream_names,
@@ -674,3 +770,37 @@ def _size_of(path: Path) -> int:
         return path.stat().st_size
     except OSError:
         return -1
+
+
+def _discard(directory: Path, *, attempts: int = 2, interval_s: float = 0.25) -> None:
+    """Delete the probe directory if it can be, and keep it if it cannot.
+
+    On Windows LabRecorder holds the recording open well past the flush — it
+    was still holding it three seconds later on the first hardware run, and the
+    file deleted cleanly once the process let go. So this tries twice and stops:
+    waiting longer does not work, and it would add the wait to the start of
+    every session.
+
+    A kept probe is logged at INFO, not WARNING. It is expected on this
+    platform, it is a few kilobytes in a directory named for what it is, and a
+    warning that fires on every single session teaches people to ignore
+    warnings.
+    """
+    idle = threading.Event()
+    for attempt in range(attempts):
+        try:
+            shutil.rmtree(directory)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            if attempt == attempts - 1:
+                logger.info(
+                    "Keeping the probe recording %s: %s. Expected on Windows, "
+                    "where LabRecorder holds the file after stopping. It is "
+                    "evidence the gate ran and is never mistaken for a session.",
+                    directory,
+                    error,
+                )
+            else:
+                idle.wait(interval_s)

@@ -45,9 +45,14 @@ timeouts:
   # or busy network.
   settle_s: 2.5
   # Step 5: how long LabRecorder gets to actually subscribe to the marker
-  # outlet after `select all`. Exceeding this REFUSES the session. It does not
-  # warn and continue: a refused session costs minutes, a marker-less
-  # recording costs the session.
+  # outlet after `start`. Exceeding this REFUSES the session. It does not warn
+  # and continue: a refused session costs minutes, a marker-less recording
+  # costs the session.
+  #
+  # After `start`, not after `select all`: selecting a stream in LabRecorder
+  # only ticks a checkbox, and it opens an inlet when recording begins. The
+  # gate therefore takes a throwaway probe recording to establish this, and
+  # the same check runs again at the session's own start.
   consumer_s: 10.0
 
   # Confirming the recording after `start`. Two budgets, never one shared: a

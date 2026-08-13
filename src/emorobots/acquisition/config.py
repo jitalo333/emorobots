@@ -65,6 +65,13 @@ class AcquisitionConfig:
     #: Name of the XDF inside the session directory.
     recording_name: str = "session.xdf"
 
+    #: The gate's throwaway recording. It lives in a subdirectory of the
+    #: session directory and is deleted once the gate has read it, so a probe
+    #: can never be mistaken for a session: a stray XDF beside a real one is a
+    #: recording nobody can identify later.
+    probe_dir_name: str = ".probe"
+    probe_recording_name: str = "probe.xdf"
+
     #: Step 2/3 of the gate: how long a stream gets to resolve, and how long
     #: LabRecorder gets to finish its own resolution after ``update``.
     resolve_timeout_s: float = 5.0

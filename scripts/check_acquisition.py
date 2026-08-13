@@ -7,8 +7,12 @@
 This is the tool for the hardware run. It performs exactly the sequence a real
 session performs before it is allowed to start — create the marker outlet,
 confirm it resolves, resolve the EEG stream by name, ``update``, ``select
-all``, then wait for LabRecorder to actually attach to the marker outlet — and
-prints each step with a pass or fail.
+all``, then take a throwaway probe recording to confirm LabRecorder actually
+subscribes to the marker outlet — and prints each step with a pass or fail.
+
+The probe is what makes the last step possible: selecting a stream opens no
+inlet, so nothing can subscribe until a recording is running. It is stopped,
+flushed and deleted before this returns.
 
 Exit code 0 means a session would be allowed to start. **Exit code 3 means it
 would be refused**, which is the answer to check when deliberately provoking
