@@ -59,5 +59,5 @@ disallow_untyped_defs = false
 # through importlib in a try block, and everything above acquisition/ sees the
 # hardware as a typed port.
 [[tool.mypy.overrides]]
-module = ["pylsl.*", "pyxdf.*"]
+module = ["pylsl.*", "pyxdf.*", "pyqtgraph.*"]
 ignore_missing_imports = true

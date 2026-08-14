@@ -412,7 +412,9 @@ class SessionMonitor:
             expected_trials=self.expected_trials,
             last_event=self.last_event,
             last_event_age_s=(
-                None if self.last_event_at is None else max(0.0, now - self.last_event_at)
+                None
+                if self.last_event_at is None
+                else max(0.0, now - self.last_event_at)
             ),
             last_event_source=self.last_event_source,
             rtt_s=self.latency.last_s,

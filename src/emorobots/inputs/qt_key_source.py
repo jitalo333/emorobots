@@ -118,7 +118,7 @@ class QtKeySource(QObject):
     def router(self) -> InputRouter:
         return self._router
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """Consume mapped key presses; pass everything else through."""
         if event.type() is not QEvent.Type.KeyPress:
             return super().eventFilter(watched, event)

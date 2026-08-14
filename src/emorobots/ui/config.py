@@ -319,7 +319,9 @@ def _section(raw: dict[str, Any], key: str, path: Path) -> dict[str, Any]:
 def _text(raw: dict[str, Any], key: str, default: str, path: Path) -> str:
     value = raw.get(key, default)
     if not isinstance(value, str) or not value:
-        raise UiConfigError(f"{path}: '{key}' must be a non-empty string, got {value!r}")
+        raise UiConfigError(
+            f"{path}: '{key}' must be a non-empty string, got {value!r}"
+        )
     return value
 
 

@@ -145,7 +145,7 @@ class ScrollingBuffer:
             )
 
         self.effective_rate_hz = rate
-        self.capacity = max(MIN_CAPACITY, int(round(self.window_s * rate)))
+        self.capacity = max(MIN_CAPACITY, round(self.window_s * rate))
 
         self._data: FloatArray = np.zeros((self.capacity, n_channels), dtype=np.float64)
         self._stamps: FloatArray = np.zeros(self.capacity, dtype=np.float64)
@@ -195,7 +195,7 @@ class ScrollingBuffer:
                 f"{block.shape}"
             )
 
-        count = block.shape[0]
+        count = int(block.shape[0])
         if timestamps is None:
             stamps = np.full(count, np.nan, dtype=np.float64)
         else:
@@ -260,7 +260,8 @@ class ScrollingBuffer:
             # only in debug: this is a caller error, not a stream property.
             logger.debug("Timestamp-driven buffer has no usable stamps")
             return self._even_axis[-self._filled :]
-        return stamps - newest
+        relative: FloatArray = stamps - newest
+        return relative
 
     def channel_stats(self, labels: Sequence[str]) -> ChannelStats:
         """RMS, DC offset and peak per channel over the valid window."""
@@ -330,4 +331,7 @@ def normalized_traces(window: FloatArray, *, spacing: float = 1.0) -> FloatArray
     limit = spacing / 2.0
     # A z-score of 2.5 fills the slot, matching the prototype's spacing of 5
     # standard deviations between channel centres.
-    return np.clip((window - mean) / std * (spacing / 5.0), -limit, limit)
+    scaled: FloatArray = np.clip(
+        (window - mean) / std * (spacing / 5.0), -limit, limit
+    )
+    return scaled

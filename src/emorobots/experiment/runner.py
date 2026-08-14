@@ -36,6 +36,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Protocol
 
@@ -80,12 +81,16 @@ __all__ = [
     "AutoOperator",
     "HandshakeError",
     "HeadlessRunner",
+    "ManualOperator",
     "NullRecorder",
     "SessionJournal",
+    "SessionRefused",
+    "SessionSetup",
     "VerificationLike",
     "build_parser",
     "main",
     "new_session_id",
+    "prepare_session",
 ]
 
 logger = logging.getLogger(__name__)
@@ -356,6 +361,23 @@ class AutoOperator:
         )
 
 
+class ManualOperator:
+    """The operator for a session a human is actually running.
+
+    :class:`AutoOperator` answers for the researcher and the subject so a
+    headless session can play itself. When there is a GUI there is a person,
+    and this answers nothing at all: the key presses arrive on the bus from
+    ``inputs/``, stamped in the Qt handler that observed them.
+
+    It exists so the GUI does not have to pass ``AutoOperator`` and then
+    disable it, which would leave a session one missed condition away from
+    pressing its own keys behind the researcher's back.
+    """
+
+    def attend(self, machine: StateMachine[ExperimentContext]) -> None:
+        """Do nothing. The human is the operator."""
+
+
 class HeadlessRunner:
     """One session, end to end, with no GUI.
 
@@ -463,6 +485,22 @@ class HeadlessRunner:
         soft, and a runner that gave up on its own would be exactly the
         automatic state change CLAUDE.md forbids.
         """
+        try:
+            self.begin(on_tick=on_tick)
+            self._loop(on_tick=on_tick, max_iterations=max_iterations)
+        finally:
+            self.close()
+        return self.machine.state
+
+    def begin(self, *, on_tick: Callable[[], None] | None = None) -> None:
+        """Open the session: record that it started, then handshake.
+
+        Split out of :meth:`run` because the GUI drives the loop itself but
+        must still start a session the same way. Blocking, by up to
+        ``handshake_timeout_s`` — which is fine before an event loop is
+        running and would not be once one is, so a GUI calls this before it
+        starts its timers.
+        """
         self.journal.note(
             LogEvent.SESSION_STARTED.value,
             at=self._started_at,
@@ -475,12 +513,7 @@ class HeadlessRunner:
                 "protocol_version": PROTOCOL_VERSION,
             },
         )
-        try:
-            self.handshake(on_tick=on_tick)
-            self._loop(on_tick=on_tick, max_iterations=max_iterations)
-        finally:
-            self.close()
-        return self.machine.state
+        self.handshake(on_tick=on_tick)
 
     def handshake(self, *, on_tick: Callable[[], None] | None = None) -> None:
         """Send ``HELLO`` and wait for ``READY``, verifying the protocol version.
@@ -522,13 +555,24 @@ class HeadlessRunner:
             f"Is the simulator running, and is transport.yaml pointing at it?"
         )
 
-    def step(self) -> int:
+    def step(self, *, poll_timeout: float | None = None) -> int:
         """One iteration: drain, dispatch, check the stall alarm, answer keys.
 
-        Returns how many arrivals were dispatched. Never blocks for longer than
-        one tick, so it is safe on a 5 ms Qt timer.
+        Returns how many arrivals were dispatched.
+
+        ``poll_timeout`` is how long the transport may wait for a first
+        message, and it defaults to ``config.loop_tick_s`` — which is what
+        paces the headless loop, since nothing else there would.
+
+        **A Qt caller must pass 0.0.** Under a ``QTimer`` the timer is the
+        pacing, and a blocking wait of one tick on a timer of the same period
+        would spend the whole main thread waiting: paint events and the EEG
+        viewer's own timer would be starved by the loop that exists to be
+        responsive. With zero the call returns whatever has already arrived and
+        the tick costs microseconds.
         """
-        self._bus.pump(self._transport, timeout=self.config.loop_tick_s)
+        timeout = self.config.loop_tick_s if poll_timeout is None else poll_timeout
+        self._bus.pump(self._transport, timeout=timeout)
 
         arrivals = self._deferred + self._bus.drain()
         self._deferred = []
@@ -764,6 +808,181 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class SessionRefused(RuntimeError):
+    """A session could not be set up. Carries the exit code to report.
+
+    One exception for every refusal so the two composition roots — the headless
+    ``main`` below and the GUI's — cannot drift on which failure means what.
+    The codes are the ones documented on :func:`main`, and ``3`` in particular
+    is the acquisition gate, which is a refusal and never a warning.
+    """
+
+    def __init__(self, message: str, code: int) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass
+class SessionSetup:
+    """Everything one session needs, built but not yet started.
+
+    :func:`prepare_session` stops here on purpose. What follows is the only
+    part that differs between a headless run and a GUI one: the headless runner
+    drives the loop itself, and the GUI drives the same :meth:`HeadlessRunner.step`
+    from a ``QTimer``. Everything before it — configuration, the gate, the
+    session directory, the transport, the metadata the session will record — is
+    identical and is written once.
+    """
+
+    runner: HeadlessRunner
+    transport: Transport
+    acquisition: AcquisitionBundle | None
+    verification: VerificationLike | None
+    session_id: str
+    session_dir: Path
+    clock_source: str
+    now: Callable[[], float]
+
+    def close(self) -> None:
+        """Release the transport and the acquisition layer, in that order.
+
+        The runner is not closed here: it owns the event log and the metadata,
+        and both composition roots close it at a point of their own choosing —
+        after the post-session drain, which is where a late ``ABORTED`` is
+        still recorded.
+        """
+        try:
+            self.transport.close()
+        finally:
+            if self.acquisition is not None:
+                # After the runner has stopped: the marker outlet must outlive
+                # the recording, and by here the flush has been confirmed or
+                # given up on.
+                self.acquisition.close()
+
+
+def prepare_session(
+    args: argparse.Namespace,
+    *,
+    acquisition_factory: AcquisitionFactory | None = None,
+    bus: EventBus | None = None,
+    operator: Any | None = None,
+    wrap_transport: Callable[[Transport], Transport] | None = None,
+) -> SessionSetup:
+    """Build one session: config, gate, directory, transport, runner.
+
+    Raises :class:`SessionRefused` for every failure, with the exit code the
+    caller should report. ``bus``, ``operator`` and ``wrap_transport`` are the
+    three seams the GUI needs: it supplies an observing bus, a
+    :class:`ManualOperator` because a human presses the keys, and a wrapper
+    that watches outbound commands so round trips can be measured. None of
+    them changes what the session does.
+    """
+    try:
+        config = load_experiment_config(args.config)
+        transport_config = load_transport_config(args.transport_config)
+    except ConfigError as error:
+        raise SessionRefused(str(error), 2) from error
+
+    session_clock = clock.get_clock()
+    live = not args.no_lsl and acquisition_factory is not None
+    if not args.no_lsl and acquisition_factory is None:
+        logger.warning(
+            "No acquisition factory was supplied, so this run uses the null "
+            "marker sink and the null recorder, exactly as --no-lsl would. "
+            "Launch through scripts/run_experiment.py for a real recording. "
+            "The clock is unaffected either way and is %s.",
+            session_clock.source,
+        )
+
+    session_id = args.session_id or new_session_id(config.subject_id)
+    if any(character.isspace() for character in session_id):
+        raise SessionRefused(
+            f"session id {session_id!r} contains whitespace, which "
+            f"LabRecorder's filename command cannot carry.",
+            2,
+        )
+    session_dir = config.output.session_dir(session_id)
+    # Created here, before anything asks LabRecorder to write into it. Relying
+    # on LabRecorder to create nested template subdirectories is unverified on
+    # the target machine, and finding out it does not is expensive: the subject
+    # is already in the cap by then.
+    session_dir.mkdir(parents=True, exist_ok=True)
+    _attach_file_log(session_dir / config.output.runner_log_name)
+
+    session_bus = bus if bus is not None else EventBus()
+    acquisition: AcquisitionBundle | None = None
+    acquisition_metadata: dict[str, Any] | None = None
+    report: VerificationLike | None = None
+    if live:
+        assert acquisition_factory is not None
+        try:
+            acquisition = acquisition_factory(
+                session_bus, session_clock.now, session_dir
+            )
+            report = acquisition.verify()
+        except Exception as error:  # any acquisition failure refuses the session
+            if acquisition is not None:
+                acquisition.close()
+            raise SessionRefused(f"acquisition setup failed: {error}", 3) from error
+        if not report.ok:
+            # A refusal, never a warning. See CLAUDE.md, "Verify the marker
+            # stream is actually being recorded": a session that starts without
+            # a confirmed marker stream produces clean EEG that cannot be
+            # epoched, and nobody finds out until analysis.
+            acquisition.close()
+            raise SessionRefused(
+                f"{report.describe()}\nrefusing to start. Fix the above and run "
+                f"again; starting anyway would risk a recording with no markers "
+                f"in it.",
+                3,
+            )
+        acquisition_metadata = acquisition.describe()
+
+    try:
+        transport: Transport = _build_transport(transport_config, session_clock.now)
+    except (ConfigError, HandshakeError) as error:
+        if acquisition is not None:
+            acquisition.close()
+        raise SessionRefused(str(error), 1) from error
+    if wrap_transport is not None:
+        transport = wrap_transport(transport)
+
+    try:
+        runner = HeadlessRunner(
+            config,
+            transport,
+            now=session_clock.now,
+            session_id=session_id,
+            session_dir=session_dir,
+            bus=session_bus,
+            marker_sink=None if acquisition is None else acquisition.marker_sink,
+            recorder=None if acquisition is None else acquisition.recorder,
+            operator=operator,
+            transport_config=transport_config,
+            config_path=args.config,
+            no_lsl=not live,
+            clock_source=session_clock.source,
+            acquisition_metadata=acquisition_metadata,
+        )
+    except FileExistsError as error:
+        transport.close()
+        if acquisition is not None:
+            acquisition.close()
+        raise SessionRefused(str(error), 2) from error
+
+    return SessionSetup(
+        runner=runner,
+        transport=transport,
+        acquisition=acquisition,
+        verification=report,
+        session_id=session_id,
+        session_dir=session_dir,
+        clock_source=session_clock.source,
+        now=session_clock.now,
+    )
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -786,112 +1005,24 @@ def main(
         stream=sys.stderr,
     )
 
-    try:
-        config = load_experiment_config(args.config)
-    except ConfigError as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 2
-
     if args.dump_diagram:
         try:
-            print(to_mermaid(build_table(config)))
+            print(to_mermaid(build_table(load_experiment_config(args.config))))
         except ConfigError as error:
             print(f"error: {error}", file=sys.stderr)
             return 2
         return 0
 
     try:
-        transport_config = load_transport_config(args.transport_config)
-    except ConfigError as error:
+        setup = prepare_session(args, acquisition_factory=acquisition_factory)
+    except SessionRefused as error:
         print(f"error: {error}", file=sys.stderr)
-        return 2
+        return error.code
 
-    session_clock = clock.get_clock()
-    live = not args.no_lsl and acquisition_factory is not None
-    if not args.no_lsl and acquisition_factory is None:
-        logger.warning(
-            "No acquisition factory was supplied, so this run uses the null "
-            "marker sink and the null recorder, exactly as --no-lsl would. "
-            "Launch through scripts/run_experiment.py for a real recording. "
-            "The clock is unaffected either way and is %s.",
-            session_clock.source,
-        )
-
-    session_id = args.session_id or new_session_id(config.subject_id)
-    if any(character.isspace() for character in session_id):
-        print(
-            f"error: session id {session_id!r} contains whitespace, which "
-            f"LabRecorder's filename command cannot carry.",
-            file=sys.stderr,
-        )
-        return 2
-    session_dir = config.output.session_dir(session_id)
-    # Created here, before anything asks LabRecorder to write into it. Relying
-    # on LabRecorder to create nested template subdirectories is unverified on
-    # the target machine, and finding out it does not is expensive: the subject
-    # is already in the cap by then.
-    session_dir.mkdir(parents=True, exist_ok=True)
-    _attach_file_log(session_dir / config.output.runner_log_name)
-
-    bus = EventBus()
-    acquisition: AcquisitionBundle | None = None
-    acquisition_metadata: dict[str, Any] | None = None
-    if live:
-        assert acquisition_factory is not None
-        try:
-            acquisition = acquisition_factory(bus, session_clock.now, session_dir)
-            report = acquisition.verify()
-        except Exception as error:  # any acquisition failure refuses the session
-            print(f"error: acquisition setup failed: {error}", file=sys.stderr)
-            if acquisition is not None:
-                acquisition.close()
-            return 3
-        if not report.ok:
-            # A refusal, never a warning. See CLAUDE.md, "Verify the marker
-            # stream is actually being recorded": a session that starts without
-            # a confirmed marker stream produces clean EEG that cannot be
-            # epoched, and nobody finds out until analysis.
-            print(report.describe(), file=sys.stderr)
-            print(
-                "error: refusing to start. Fix the above and run again; "
-                "starting anyway would risk a recording with no markers in it.",
-                file=sys.stderr,
-            )
-            acquisition.close()
-            return 3
-        acquisition_metadata = acquisition.describe()
-        print(report.describe())
-
-    try:
-        transport = _build_transport(transport_config, session_clock.now)
-    except (ConfigError, HandshakeError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        if acquisition is not None:
-            acquisition.close()
-        return 1
-
-    try:
-        runner = HeadlessRunner(
-            config,
-            transport,
-            now=session_clock.now,
-            session_id=session_id,
-            session_dir=session_dir,
-            bus=bus,
-            marker_sink=None if acquisition is None else acquisition.marker_sink,
-            recorder=None if acquisition is None else acquisition.recorder,
-            transport_config=transport_config,
-            config_path=args.config,
-            no_lsl=not live,
-            clock_source=session_clock.source,
-            acquisition_metadata=acquisition_metadata,
-        )
-    except FileExistsError as error:
-        print(f"error: {error}", file=sys.stderr)
-        transport.close()
-        if acquisition is not None:
-            acquisition.close()
-        return 2
+    runner = setup.runner
+    session_clock_now = setup.now
+    if setup.verification is not None:
+        print(setup.verification.describe())
 
     try:
         final_state = runner.run()
@@ -907,12 +1038,12 @@ def main(
         # holding the terminal.
         runner.bus.publish_signal(
             Signal.ABORT.value,
-            at=session_clock.now(),
+            at=session_clock_now(),
             source="researcher",
             payload={"reason": "keyboard interrupt"},
         )
-        deadline = session_clock.now() + _ABORT_DRAIN_BUDGET_S
-        while not runner.is_done and session_clock.now() < deadline:
+        deadline = session_clock_now() + _ABORT_DRAIN_BUDGET_S
+        while not runner.is_done and session_clock_now() < deadline:
             runner.step()
         if not runner.is_done:
             logger.error(
@@ -924,13 +1055,9 @@ def main(
         print("aborted", file=sys.stderr)
         return 130
     finally:
-        transport.close()
-        if acquisition is not None:
-            # After the runner: the marker outlet must outlive the recording,
-            # and by here the flush has been confirmed or given up on.
-            acquisition.close()
+        setup.close()
 
-    print(f"session {session_id} finished in {final_state}: {session_dir}")
+    print(f"session {setup.session_id} finished in {final_state}: {setup.session_dir}")
     return 0 if final_state == ExperimentState.DONE.value else 1
 
 

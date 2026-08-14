@@ -26,7 +26,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-__all__ = ["DEFAULT_BUCKET_MULTIPLES", "IntervalMeter", "LATE_MULTIPLE"]
+__all__ = ["DEFAULT_BUCKET_MULTIPLES", "LATE_MULTIPLE", "IntervalMeter"]
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +175,7 @@ class IntervalMeter:
             return 0.0
         ordered = sorted(self._recent)
         index = min(
-            len(ordered) - 1, max(0, int(round(fraction * (len(ordered) - 1))))
+            len(ordered) - 1, max(0, round(fraction * (len(ordered) - 1)))
         )
         return ordered[index]
 
