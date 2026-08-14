@@ -17,6 +17,8 @@ SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "emorobots"
 CORE = SRC / "core"
 EXPERIMENT = SRC / "experiment"
 ACQUISITION = SRC / "acquisition"
+UI = SRC / "ui"
+INPUTS = SRC / "inputs"
 
 #: Layers that sit above core. core may not import any of them, ever.
 FORBIDDEN_LAYERS = ("experiment", "ui", "robot", "acquisition", "inputs")
@@ -34,7 +36,42 @@ FORBIDDEN_FOR_EXPERIMENT = ("robot", "ui", "acquisition")
 #: It is why ``RecordingSignal`` mirrors the FSM's signal names instead of
 #: importing them — a duplication that only stays honest because
 #: ``test_the_recorder_signals_match_the_fsm_vocabulary`` below checks it.
-FORBIDDEN_FOR_ACQUISITION = ("experiment", "ui", "robot")
+FORBIDDEN_FOR_ACQUISITION = ("experiment", "ui", "robot", "inputs")
+
+#: ``ui/`` sits at the top and may reach down, with one exception:
+#: ``acquisition``. The EEG inlet is resolved by the composition root, in
+#: ``scripts/run_experiment_gui.py``, and injected — exactly as the recorder
+#: and the marker sink are injected into the runner. An import here would put
+#: stream resolution back inside the widget, which is where the prototype had
+#: it and where its ``by_type["EEG"][0]`` came from.
+FORBIDDEN_FOR_UI = ("acquisition", "robot")
+
+#: ``inputs/`` is not a GUI. It translates key presses into the two logical
+#: inputs the FSM knows, and a widget import would make it one.
+FORBIDDEN_FOR_INPUTS = ("ui", "acquisition", "robot")
+
+#: The testability split of P4, made mechanical.
+#:
+#: A GUI is the first deliverable here that cannot be fully asserted
+#: headlessly, so the decisions were moved out of the widgets and into these
+#: modules — the key map and its abort window, the scrolling buffer and its
+#: srate == 0 fallback, the loop meters, and everything the status panel
+#: displays. Each has a unit test that runs in CI with no display and no Qt
+#: installed, and that only stays true while none of them imports a toolkit.
+#:
+#: The pressure this resists is real and gradual: one ``QColor`` in the buffer
+#: to mark a dead channel, one ``QTimer`` in the key map to expire the abort
+#: window, and the logic is inside a widget again.
+QT_FREE_MODULES = (
+    INPUTS / "key_map.py",
+    UI / "config.py",
+    UI / "eeg_buffer.py",
+    UI / "metrics.py",
+    UI / "session_bridge.py",
+)
+
+#: Toolkits those modules must stay importable without.
+GUI_PACKAGES = ("PySide6", "pyqtgraph", "PyQt5", "PyQt6")
 
 #: Third-party packages core must stay importable without. pylsl is optional by
 #: design (see core/clock.py); everything else is simply not a core concern.
@@ -56,6 +93,18 @@ def _experiment_modules() -> list[pathlib.Path]:
 def _acquisition_modules() -> list[pathlib.Path]:
     modules = sorted(ACQUISITION.rglob("*.py"))
     assert modules, f"no modules found under {ACQUISITION}"
+    return modules
+
+
+def _ui_modules() -> list[pathlib.Path]:
+    modules = sorted(UI.rglob("*.py"))
+    assert modules, f"no modules found under {UI}"
+    return modules
+
+
+def _input_modules() -> list[pathlib.Path]:
+    modules = sorted(INPUTS.rglob("*.py"))
+    assert modules, f"no modules found under {INPUTS}"
     return modules
 
 
@@ -157,6 +206,97 @@ def test_acquisition_does_not_import_the_layers_it_serves(module: pathlib.Path):
     )
 
 
+@pytest.mark.parametrize("module", _ui_modules(), ids=lambda path: path.name)
+def test_ui_does_not_import_the_hardware_layer(module: pathlib.Path):
+    """The EEG inlet is injected, exactly as the recorder and the sink are.
+
+    Resolution belongs to ``acquisition/lsl_discovery``, which resolves by name
+    and refuses to choose between two amplifiers. An import from here would put
+    it back inside the widget, which is where the prototype kept it and where
+    its ``resolve_byprop("type", "EEG")[0]`` came from.
+    """
+    tree = ast.parse(module.read_text(encoding="utf-8"))
+
+    offenders = [
+        name
+        for name in _imported_names(tree)
+        if any(name.startswith(f"emorobots.{layer}") for layer in FORBIDDEN_FOR_UI)
+    ]
+
+    assert not offenders, (
+        f"{module.name} imports {offenders} — ui/ reaches the hardware only "
+        f"through what the composition root injects."
+    )
+
+
+@pytest.mark.parametrize("module", _input_modules(), ids=lambda path: path.name)
+def test_inputs_is_not_a_gui(module: pathlib.Path):
+    tree = ast.parse(module.read_text(encoding="utf-8"))
+
+    offenders = [
+        name
+        for name in _imported_names(tree)
+        if any(name.startswith(f"emorobots.{layer}") for layer in FORBIDDEN_FOR_INPUTS)
+    ]
+
+    assert not offenders, (
+        f"{module.name} imports {offenders} — inputs/ turns key presses into "
+        f"logical inputs; the window connects to it, not the other way round."
+    )
+
+
+@pytest.mark.parametrize("module", QT_FREE_MODULES, ids=lambda path: path.name)
+def test_the_headlessly_tested_modules_import_no_toolkit(module: pathlib.Path):
+    """P4's testability split, enforced rather than intended.
+
+    These five modules hold the decisions a GUI would otherwise bury: what a
+    key means, whether two ESC presses fell inside the abort window, how a
+    stream with no nominal rate is buffered, whether a state has stalled. Each
+    is unit-tested in CI with no display. One toolkit import and that stops
+    being possible — and the logic would then only be testable by a person
+    looking at a screen, which is the outcome this phase was told to avoid.
+    """
+    tree = ast.parse(module.read_text(encoding="utf-8"))
+
+    offenders = [
+        name
+        for name in _imported_names(tree)
+        if name.split(".")[0] in GUI_PACKAGES
+    ]
+
+    assert not offenders, (
+        f"{module.name} imports {offenders}. It is one of the modules that "
+        f"must stay assertable without a display; move the widget-facing part "
+        f"into ui/eeg_view.py, ui/status_panel.py, ui/main_window.py or "
+        f"inputs/qt_key_source.py instead."
+    )
+
+
+def test_the_qt_free_modules_really_do_import_without_qt():
+    """The import list is one check; actually importing them is the other.
+
+    A transitive import — a pure module reaching a Qt one through a third —
+    would pass the AST check above and still fail on a machine with no
+    toolkit installed.
+    """
+    import importlib
+    import sys
+
+    for module in QT_FREE_MODULES:
+        name = f"emorobots.{module.parent.name}.{module.stem}"
+        importlib.import_module(name)
+
+    loaded = sorted(
+        package for package in GUI_PACKAGES if any(
+            key == package or key.startswith(f"{package}.") for key in sys.modules
+        )
+    )
+    assert not loaded, (
+        f"importing the Qt-free modules pulled in {loaded}; something reaches "
+        f"a toolkit transitively."
+    )
+
+
 def test_the_recorder_signals_match_the_fsm_vocabulary():
     """The price of not importing ``experiment`` from ``acquisition``.
 
@@ -186,7 +326,11 @@ def test_the_recorder_signals_match_the_fsm_vocabulary():
 
 @pytest.mark.parametrize(
     "module",
-    _core_modules() + _experiment_modules() + _acquisition_modules(),
+    _core_modules()
+    + _experiment_modules()
+    + _acquisition_modules()
+    + _ui_modules()
+    + _input_modules(),
     ids=lambda path: path.name,
 )
 def test_every_module_has_a_docstring(module: pathlib.Path):
