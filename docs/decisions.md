@@ -632,3 +632,47 @@ reason it is not `DONE` — should be on the screen when they look back.
 `close_when_done` is therefore set only by `--auto-operator`, which is already
 the development-only flag that makes a session press its own keys. The two
 belong to the same situation: nobody is there.
+
+### What the thirty-minute soak measured
+
+Configuration: the robot simulator on a 180-trial playlist of 9.5 s stimuli
+with 15 ms simulated link latency and 8 ms jitter, `scripts/synthetic_eeg.py`
+publishing 16 channels at 250 Hz, and the GUI under `--no-lsl --auto-operator`
+with the viewer attached. 1724 s, 180 trials, finished in `DONE`.
+
+**Drain loop** — 335,884 ticks, 194.9 Hz against a 200 Hz target. Median
+5.02 ms, p95 8.9 ms, p99 11.7 ms, worst 41.0 ms. 6,949 ticks (2.1%) took longer
+than 10 ms; three exceeded 20 ms and none exceeded 50 ms. The 5 ms target is
+therefore met at the median and missed by a few milliseconds in the tail, which
+is what a non-real-time OS gives — and it bounds how late an event is noticed,
+not how accurately it is stamped, since arrival stamps are taken in the reader
+thread before anything queues.
+
+**EEG viewer** — 55,157 frames at 32.0 Hz against the 30 ms timer's 33.3.
+Median 30.4 ms, p99 36.8 ms, worst 39.6 ms; **zero frames over 45 ms** across
+the whole run. 430,906 samples pulled in 1724 s is 249.9 Hz, so the viewer
+consumed the 250 Hz stream in real time with no backlog. The two timers stayed
+independent: the drain loop's worst tick did not produce a late frame.
+
+**Events** — 1,180 published on the bus, **0 dropped**: none to a full queue,
+none to observer overflow, and all 1,180 seen by the GUI. `events.jsonl` holds
+2,451 rows of which exactly 1,180 are arrivals, so nothing was lost between the
+bus and the file. `seq` runs 1 to 2,451 with no gaps, stamps are non-decreasing,
+and 1,298 adjacent pairs share a timestamp — the burst property is exercised
+heavily by a session this long, and nothing anywhere treated a same-stamp pair
+as a duplicate. Zero unhandled arrivals, zero stall warnings, zero failed sends.
+
+**Reply latency** — 32 matched, 0 unmatched, median 36.9 ms against a 15 ms
+simulated link. The difference is the robot's own processing plus jitter, which
+is exactly why the tile does not say RTT.
+
+What the soak does not cover, and should not be read as covering: LabRecorder,
+since `--no-lsl` means the recorder was `NullRecorder`, so the recorder worker
+thread's contribution to loop jitter is absent — that path was verified on
+hardware in P3a. Nor real key presses, since `--auto-operator` publishes
+straight to the bus; the input layer is covered by unit tests instead.
+
+The first run of this soak is the reason `SessionMonitor.latency` no longer has
+a default. It reported 0 matched replies out of 361, which is how the two-
+tracker wiring bug was found — a bug both unit-tested halves were individually
+innocent of.
