@@ -1,0 +1,103 @@
+# The researcher's window: how big, how legible, and how the viewer draws.
+#
+# Read by src/emorobots/ui/config.py, which freezes every value into a
+# dataclass at startup. Separate from experiment.yaml because none of this is
+# the study: two trials or two hundred, the font that is legible from where you
+# sit is the same number, and it is a different number in a different room.
+#
+# The whole file is optional -- every key below is also a default in Python --
+# and it is shipped filled in anyway, because a value that exists only in code
+# is a value nobody knows they can change.
+#
+# THE VALUES HERE ASSUME AN ORDINARY DESKTOP MONITOR AT A DESK. If yours is a
+# large screen across the room, or you run the session full screen on a second
+# display, put that in config/ui.local.yaml (gitignored; copy
+# config/ui.local.yaml.example). This file stays the same for everyone who
+# clones the repository, the robot team included.
+
+window:
+  title: "emorobots — session"
+  width: 1600
+  height: 950
+  # Full screen removes the title bar, which also removes the accidental
+  # click that un-focuses the window and starts dropping key presses. Worth
+  # turning on for a real session; off here so a clone can still find its
+  # close button.
+  fullscreen: false
+  # Which monitor to open on, counting from 0. null lets the window manager
+  # decide. A second screen facing the researcher is the usual arrangement.
+  screen_index: null
+
+fonts:
+  # The state is the one thing that must be readable out of the corner of an
+  # eye from across the room, because that is where the researcher is: looking
+  # at the subject, not at this. Everything else is a number they will walk
+  # over to read.
+  state_pt: 44
+  value_pt: 20
+  label_pt: 11
+  console_pt: 10
+
+eeg:
+  # A session with no amplifier still has a status panel and an event console
+  # worth watching. Turning this off skips opening an inlet entirely.
+  enabled: true
+  window_s: 5.0
+  # The viewer's own timer, independent of the 5 ms loop that drains the event
+  # bus and steps the state machine. Neither waits for the other.
+  refresh_ms: 30
+
+  # FIXED GAIN IS THE DEFAULT AND THIS IS ITS SCALE: microvolts filling one
+  # channel's slot, peak to peak. Amplitude is preserved and two channels at
+  # the same scale are directly comparable, which is the whole point -- a
+  # dead channel looks dead and a railing one looks railed.
+  default_scale_uv: 200.0
+
+  # The per-window z-score the prototype used, available as an explicit
+  # toggle and never the state the window opens in. It reads morphology well
+  # and hides precisely the faults this widget exists to reveal: it rescales a
+  # dead channel up to look healthy and throws absolute microvolts away.
+  normalize_by_default: false
+
+  # The per-channel RMS table is recomputed on this interval. About a second:
+  # a number that flickers is a number nobody reads.
+  rms_interval_s: 1.0
+
+  # Used only when the stream reports nominal_srate == 0, which is what LSL
+  # means by an irregular rate. It sizes the buffer; the time axis then comes
+  # from the samples' own timestamps rather than from an even spacing. Set it
+  # near the rate you actually expect, so the visible span is about right.
+  irregular_rate_estimate_hz: 256.0
+
+  # Cap on one pull_chunk, so a viewer that fell behind catches up over
+  # several frames instead of blocking one for an unbounded time.
+  max_chunk_samples: 1024
+
+  # Quality thresholds for the RMS table. Above rail_uv a channel is drawn as
+  # railing, below dead_rms_uv as dead. Both are display hints and neither
+  # affects the recording in any way.
+  rail_uv: 500.0
+  dead_rms_uv: 0.5
+
+  # How long to wait for the EEG stream at startup. Failing is NOT fatal: the
+  # viewer shows why and the session runs without it. The gate in
+  # config/acquisition.yaml is what refuses a session, and it is about the
+  # recording, not about this monitor.
+  resolve_timeout_s: 5.0
+
+console:
+  max_lines: 500
+  # Whether locally raised signals -- key presses, recorder confirmations --
+  # appear alongside wire messages. On by default: "I pressed the key and
+  # nothing happened" is answered by looking here.
+  show_signals: true
+
+# Period of the timer that drains the event bus and steps the state machine.
+# The concurrency model fixes this at 5 ms. It bounds how late a key press or
+# an inbound event is noticed, and nothing on it may block.
+drain_interval_ms: 5
+
+# Period of the status panel repaint. Deliberately far slower than the drain
+# loop: the panel is for a human, and repainting it 200 times a second would
+# cost more than the loop it is reporting on.
+status_interval_ms: 100

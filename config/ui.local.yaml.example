@@ -1,0 +1,60 @@
+# Machine-local GUI settings. COPY THIS FILE to ui.local.yaml (drop the
+# .example) and edit it. That copy is gitignored and never leaves this machine.
+#
+#     cp config/ui.local.yaml.example config/ui.local.yaml
+#
+# It is merged on top of config/ui.yaml, key by key and section by section, so
+# you write only what differs here. Everything you leave out keeps the
+# versioned value, and the versioned file stays identical for everyone who
+# clones this repository -- including the robot team, whose screen is not
+# yours.
+#
+# Which values belong here: anything true of THIS screen and THIS room. The
+# window size, which monitor it opens on, whether it opens full screen, and
+# above all the font sizes -- "readable from across the room" is a claim about
+# a distance and a diagonal, and there is no value for it that is right
+# everywhere. The viewer's scale and quality thresholds belong here too when
+# the amplifier's units or noise floor differ from the versioned defaults.
+#
+# What does NOT belong here: anything about the experiment. Trial counts, warn
+# thresholds and the key map are the study and live in config/experiment.yaml.
+
+window:
+  # A real session wants full screen: no title bar means no accidental click
+  # that un-focuses the window and starts silently dropping key presses. The
+  # status panel shows a focus indicator for exactly that failure, but not
+  # being able to cause it is better than being told about it.
+  fullscreen: true
+  # Counting from 0. The usual arrangement is a second display facing the
+  # researcher while the subject sees only the robot.
+  screen_index: 1
+  # Ignored when fullscreen is true; used when you turn it off to debug.
+  width: 1920
+  height: 1080
+
+fonts:
+  # Measured, not guessed: sit where you will actually sit during a session,
+  # look away, and check you can still read the state. Roughly 44 pt suits a
+  # 24-inch monitor at desk distance; a 55-inch screen four metres away needs
+  # something closer to 120.
+  state_pt: 72
+  value_pt: 28
+  label_pt: 13
+
+eeg:
+  # Raise if the amplifier's traces are clipped against their slot bounds at
+  # the versioned default, lower if they are a flat line. This is the peak-to-
+  # peak span in microvolts that fills one channel's slot; a driver publishing
+  # volts rather than microvolts needs a very different number, and the RMS
+  # column in the viewer is how you find out which you have.
+  # default_scale_uv: 200.0
+
+  # This cap's saturation point and noise floor. Display hints only -- neither
+  # affects the recording.
+  # rail_uv: 500.0
+  # dead_rms_uv: 0.5
+
+  # Set only if the amplifier publishes an irregular-rate stream
+  # (nominal_srate == 0). It sizes the scrolling buffer; the time axis then
+  # comes from the samples' own timestamps.
+  # irregular_rate_estimate_hz: 256.0
