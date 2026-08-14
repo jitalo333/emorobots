@@ -487,3 +487,148 @@ The end of the window is the *last matched marker* rather than
 events before that signal may legitimately have no marker — a race, not a lost
 sample. Anchoring the end on the last marker makes a gap in the middle the only
 thing reported, which is the only thing that is genuinely wrong.
+
+---
+
+## P4 — the GUI on PySide6, and the input layer
+
+### The testability split was drawn before the first widget
+
+A GUI is the first deliverable here that cannot be fully asserted headlessly,
+and the failure mode of getting that wrong is gradual rather than sudden: the
+logic ends up inside a `QWidget`, and the only way left to check it is a person
+looking at a screen.
+
+So the boundary was decided first and the pure modules were written first. Five
+modules hold every decision — `inputs/key_map.py`, `ui/config.py`,
+`ui/eeg_buffer.py`, `ui/metrics.py`, `ui/session_bridge.py` — and four Qt
+modules hold only translation and rendering. What that buys is concrete: the
+device separation, the abort window, the `nominal_srate == 0` fallback, the
+jitter arithmetic, the stall alarm and every number on the status panel are
+ordinary unit tests.
+
+`tests/test_architecture.py` enforces it two ways, because the AST check alone
+is not enough: it also imports the five modules for real and asserts that no
+toolkit turned up in `sys.modules`, which is the only thing that catches a
+transitive reach.
+
+### A held-down `ESC` would have aborted the session
+
+The abort is two presses inside two seconds. Auto-repeat produces presses
+milliseconds apart, so anything leaning on the key — a stuck key, a book on the
+keyboard, a researcher resting a hand — satisfies that condition immediately.
+
+`QtKeySource` drops `event.isAutoRepeat()` presses before the mapper sees them.
+It is one line, it is in the Qt shim because `isAutoRepeat` is a Qt fact, and
+it is the reason the mapper can safely treat two presses sharing one timestamp
+as a genuine double press — which it must, since arrival stamps are
+non-decreasing and no assertion anywhere may require two inputs to differ in
+time.
+
+### Only time disarms the abort
+
+The alternative considered was disarming on any other key press: `ESC` then
+`SPACE` reads like somebody changing their mind. It was rejected because the
+two failures are not symmetric. A banner that stays up for its two seconds
+costs a moment of confusion. A banner that vanished while the mapper was still
+armed would be a lie about the state of the abort, and the next `ESC` would
+stop a session the researcher believed they had un-armed.
+
+### A top-row digit reports why it did nothing
+
+`KeypadModifier` is the whole of the device separation, and its failure mode is
+silence: the subject's `2` and the researcher's `2` are the same key code, so a
+press on the wrong one simply does nothing. "I pressed 2 and nothing happened"
+has to be answerable without reading the source, so a digit that *would* have
+been a valence with the modifier comes back as an `IgnoredKey` carrying the
+explanation, and the event console prints it.
+
+### The 5 ms drain timer forced a change to `HeadlessRunner.step`
+
+P2 recorded that the Qt build would drive `step()` from a `QTimer` and that
+"nothing else about this file changes". That turned out to be wrong by one
+argument.
+
+`step()` called `bus.pump(transport, timeout=config.loop_tick_s)`, which blocks
+up to one tick waiting for a first message. That is exactly right headlessly —
+it is what paces the loop, since nothing else would. Under a `QTimer` of the
+same period it is a 5 ms blocking wait on every 5 ms tick: the main thread
+would spend essentially all of its time inside `poll`, and paint events and the
+viewer's own 30 ms timer would be starved by the loop whose entire purpose is
+responsiveness.
+
+`step(poll_timeout=None)` keeps the headless default and lets the window pass
+`0.0`. The measurement is in the soak below.
+
+### Windows' timer resolution would have made the 5 ms loop a 15 ms loop
+
+`QTimer` defaults to `Qt.TimerType.CoarseTimer`, which Windows rounds to the
+system tick — about 15.6 ms. A 5 ms drain timer asked for coarsely runs at
+roughly a third of its nominal rate, and the jitter counter would have
+faithfully reported that as the truth, which it is: the loop really would have
+been that slow. Both timers are `PreciseTimer`.
+
+### The GUI watches the session without the runner knowing
+
+The window needs things the runner keeps to itself — what arrived last, how
+long ago, whether the recording is running — and the obvious route, adding
+observer hooks to `HeadlessRunner`, would have put GUI-shaped concerns into the
+layer that must stay headless.
+
+Everything already passes through two choke points. Every input crosses
+`EventBus.publish`, so `ObservingEventBus` subclasses it and keeps a bounded
+copy. Every command crosses `Transport.send`, so `ObservedTransport` wraps it.
+The runner takes both as the ordinary bus and the ordinary transport and cannot
+tell.
+
+The recording indicator falls out of the same idea: it is derived from the
+`RECORDING_*` signals on the bus rather than by asking the recorder, which is
+why it works unchanged under `NullRecorder` and why `ui/` needs no import of
+`acquisition/`.
+
+### Reply latency is measurable from ordinary traffic, and is not network latency
+
+The status panel had to show an RTT, and P5 owns the `PING` heartbeat. It turns
+out no heartbeat is needed for a number: a command's `sender_time` and its
+reply's `received_at` are both readings on *this* machine's clock, matched
+through `in_reply_to`. The difference is a genuine interval.
+
+What it is not is network latency. It is a full command-to-reply round trip and
+includes whatever the robot spent thinking — the simulator's
+`instruction_delay_s` is inside it. The tile is labelled "reply latency" and
+the tooltip says so. P5's `PING`/`PONG` will give the same tracker a pair whose
+robot-side cost is near zero, which is the measurement that deserves the name
+RTT.
+
+### Closing the window is an abort, not an exit
+
+A window has a close button and a session has a recording that cannot be
+recovered. `closeEvent` refuses the close, publishes `ABORT`, and the window
+closes itself once `RECORDING_STOPPED` says the file was flushed — the same
+path, and the same 30 s bound, as the headless runner's Ctrl-C.
+
+This is Consequence 4 applied to a new trigger: the abort does not wait for the
+robot, it does wait for the recorder, and those are different things.
+
+### The viewer is not a gate
+
+The acquisition gate refuses a session whose marker stream is not confirmed to
+be recorded. The EEG viewer looks superficially similar — it also resolves a
+stream by name and can fail — and it is deliberately not a gate. It is a
+monitor; a failure shows the reason inside the widget and the session runs. A
+missing viewer costs the researcher a display, and refusing a session over it
+would cost the session.
+
+For the same reason `--no-lsl` does not turn it off. `--no-lsl` disables the
+marker outlet and the recording, which are outlets. The viewer is an inlet, and
+`--no-eeg-view` is what skips it.
+
+### The soak needed a flag that closes the window, and it is tied to the other one
+
+An unattended thirty-minute run has to terminate, and a real session must not:
+the researcher has just spent it watching the subject, and `DONE` — or the
+reason it is not `DONE` — should be on the screen when they look back.
+
+`close_when_done` is therefore set only by `--auto-operator`, which is already
+the development-only flag that makes a session press its own keys. The two
+belong to the same situation: nobody is there.

@@ -294,7 +294,8 @@ emorobots/
 │   │                         # are versioned as *.local.yaml.example
 │   ├── experiment.yaml       # trials, warn thresholds, key map, output paths
 │   ├── playlist.yaml         # per-stimulus duration and milestone generation
-│   └── transport.yaml        # host, port, backend
+│   ├── transport.yaml        # host, port, backend
+│   └── ui.yaml               # window, font sizes, viewer scale and thresholds
 ├── prototypes/               # the four original scripts, kept for reference
 ├── src/emorobots/
 │   ├── core/
@@ -309,8 +310,8 @@ emorobots/
 │   │       ├── tcp_json.py
 │   │       └── loopback.py
 │   ├── inputs/
-│   │   ├── key_map.py
-│   │   └── qt_key_source.py
+│   │   ├── key_map.py        # pure: the key table, the abort window
+│   │   └── qt_key_source.py  # Qt: QKeyEvent -> PhysicalKey, and nothing else
 │   ├── acquisition/
 │   │   ├── config.py
 │   │   ├── lsl_discovery.py
@@ -320,6 +321,10 @@ emorobots/
 │   │   ├── session_report.py    # events.jsonl vs the XDF marker stream
 │   │   └── recorder_service.py
 │   ├── ui/
+│   │   ├── config.py            # pure: window, fonts, viewer settings
+│   │   ├── eeg_buffer.py        # pure: the scrolling window and its statistics
+│   │   ├── metrics.py           # pure: the drain-loop and frame meters
+│   │   ├── session_bridge.py    # pure: bus tee, reply latency, StatusSnapshot
 │   │   ├── eeg_view.py
 │   │   ├── status_panel.py
 │   │   ├── event_console.py
@@ -334,8 +339,9 @@ emorobots/
 │       ├── behavior.py
 │       └── playlist.py
 ├── scripts/
-│   ├── run_experiment.py     # composition root: the one place that may import
-│   │                         # both experiment/ and acquisition/
+│   ├── run_experiment.py     # headless composition root: the one place that
+│   │                         # may import both experiment/ and acquisition/
+│   ├── run_experiment_gui.py # GUI composition root: adds ui/ and inputs/
 │   ├── run_robot_sim.py
 │   ├── poke_robot.py
 │   ├── check_acquisition.py  # the startup gate alone, no robot involved
@@ -345,10 +351,16 @@ emorobots/
 └── tests/
 ```
 
-That is the target. What exists today is all of `core/`, all of `experiment/`,
-`robot/`, all of `acquisition/`, every script, all four config files, and
-`tests/`, which also holds `helpers.py` for shared test utilities and `golden/`
-for golden files. `ui/` and `inputs/` arrive with their phases.
+That is the target, and as of P4 all of it exists: `core/`, `experiment/`,
+`robot/`, `acquisition/`, `ui/`, `inputs/`, every script, all five config
+files, and `tests/`, which also holds `helpers.py` for shared test utilities
+and `golden/` for golden files.
+
+`ui/` and `inputs/` each carry more modules than this listing originally
+planned, and the extra ones are the testability split: the modules marked
+*pure* above hold the logic and are unit-tested in CI, while the widgets hold
+only layout and rendering. That division is a rule, not an accident of how the
+files were written — see the `ui/` invariants below.
 
 ## Concurrency model
 
@@ -799,6 +811,76 @@ records that without complaint and no analysis can detect it. See
   and inside the layer that must stay buildable without `acquisition/`. See
   [docs/decisions.md](docs/decisions.md).
 
+### `inputs/`
+
+- **`key_map.py` decides, `qt_key_source.py` translates.** Which key means
+  what, whether the keypad modifier was required, and whether two `ESC`
+  presses fell inside the window are all decided in the module with no Qt in
+  it. The Qt shim reads the clock, drops auto-repeats, builds a
+  `PhysicalKey` and hands it over. Nothing that could be wrong in an
+  interesting way may move into the shim.
+- The FSM never sees a key code. It sees `SUBJECT_KEY` carrying a valence,
+  `ADVANCE`, or `ABORT`.
+- **The clock is read on the first statement of the Qt key handler**, and that
+  reading is the press's timestamp in `events.jsonl` and in the marker stream.
+- **Auto-repeat presses are dropped before the mapper sees them.** Holding a
+  key is one press, and two auto-repeats inside the abort window would
+  otherwise abort a session by leaning on `ESC`.
+- Two `ESC` presses sharing one timestamp are a genuine double press and do
+  abort. No assertion about input timing may require two presses to differ in
+  time.
+- **Only time disarms the abort.** No other key press clears the arming, and
+  none may be made to: a banner that vanished while the mapper was still armed
+  would misdescribe the state of the abort.
+- A press after the window closes **re-arms**; it never combines with the
+  stale one.
+- Arming publishes **nothing**. A first `ESC` the researcher thinks better of
+  leaves no trace in the log or the marker stream.
+- A key that would have been a valence without its modifier comes back as an
+  `IgnoredKey` **with a reason**, which the console shows. Silence is the
+  failure mode of the whole device-separation scheme.
+- A key map binding one key to two meanings is refused at construction.
+
+### `ui/`
+
+- **The Qt-free modules stay Qt-free**: `inputs/key_map.py`, `ui/config.py`,
+  `ui/eeg_buffer.py`, `ui/metrics.py`, `ui/session_bridge.py`.
+  `tests/test_architecture.py` checks their imports *and* imports them for
+  real to catch a transitive reach. Every decision belongs in one of them;
+  the widgets lay out and render what those modules computed.
+- `ui/` imports nothing from `acquisition/`. The EEG inlet is resolved by
+  `scripts/run_experiment_gui.py` through `acquisition/lsl_discovery.py` and
+  injected, exactly as the recorder and the marker sink are injected into the
+  runner.
+- **The drain timer passes `poll_timeout=0.0`.** The `QTimer` is the pacing;
+  the headless default would block one tick on every tick and starve the
+  paint loop and the viewer.
+- **Both `QTimer`s are `PreciseTimer`.** Windows rounds a coarse timer to
+  about 15 ms, which would silently make the 5 ms loop a 15 ms one.
+- Nothing hardware-facing is called from the drain tick, and no acquisition
+  call is made from it at all.
+- **The stall alarm is recomputed every repaint, never latched** from the
+  FSM's one-shot `STATE_WAIT_WARNING`: the elapsed time has to keep counting
+  and the alarm has to still be there when the researcher looks back.
+- The GUI observes a session through `ObservingEventBus` and
+  `ObservedTransport` and through no hook in the runner. The recording
+  indicator is derived from the `RECORDING_*` signals on the bus, which is
+  why it is identical under `NullRecorder`.
+- **Reply latency is a command-to-reply round trip, not network latency.** It
+  includes whatever the robot spent thinking, and must be labelled that way
+  wherever it is shown or recorded.
+- **The viewer is a monitor, not a gate.** A stream it cannot resolve shows
+  the reason in the widget and the session runs. Only the acquisition gate
+  refuses a session. `--no-lsl` disables outlets and recording and does not
+  disable the viewer; `--no-eeg-view` does.
+- **Closing the window is an abort.** The close is refused, `ABORT` is
+  published, and the window closes when the recorder confirms its flush.
+  Nothing may make a close terminate a session without that path.
+- **Fixed gain in microvolts is the default and normalization is a toggle.**
+  The per-channel RMS / DC / peak readout is computed in both modes.
+- `close_when_done` is set only by `--auto-operator`. An attended session
+  leaves its final screen up.
+
 ### Reading a session back (`xdf_io.py`, `session_report.py`)
 
 - **The two record counts are not equal and must never be made equal.**
@@ -929,41 +1011,58 @@ This applies to every golden file added from here on, not only to
 | P2 | `core/state_machine.py`, `core/event_bus.py`, `core/event_log.py`, `core/markers.py`, `experiment/` (config, protocol_def, actions, headless runner), `config/experiment.yaml`, `config/transport.yaml`, integration test | No | **Done** |
 | P3a | `acquisition/` live marker outlet + `lsl_discovery.py` + `labrecorder.py` + `recorder_service.py` | Yes (LSL) | **Done** (verified on hardware) |
 | P3b | `acquisition/xdf_io.py` + `scripts/inspect_session.py` | Yes (LSL) | **Done** (verified on hardware) |
-| P4 | `ui/` on PySide6 + `inputs/` | Yes | Next |
-| P5 | Soft-timeout warnings, abort path, reconnection, RTT logging, README + `docs/protocol.md` | Partial | |
+| P4 | `ui/` on PySide6 + `inputs/` | Yes | **Done** (30-min soak against the simulator) |
+| P5 | Soft-timeout warnings, abort path, reconnection, RTT logging, README + `docs/protocol.md` | Partial | Next |
 | P6 | Swap simulator for the real robot | Yes | |
 
 ## Next task
 
-**P4 — the GUI, on PySide6, and the input layer.**
+**P5 — the paths a session takes when something goes wrong.**
 
-Everything below the GUI is now in place and verified against real hardware, so
-P4 is the first phase whose deliverable a researcher actually looks at.
+Everything a session needs when it goes right is now in place and a researcher
+can see it. P5 is the other half: what happens when the robot stops answering,
+when the link drops, and when the researcher has to stop.
 
-- `ui/eeg_view.py` — the scrolling viewer, migrated from
-  `prototypes/live_eeg_viewer.py`. Read the "PySide6 migration notes" section
-  above before starting: fixed gain in microvolts is the **default**, the
-  per-window z-score is an explicit toggle, a per-channel RMS readout in
-  microvolts updates about once a second, and `nominal_srate == 0` must fall
-  back to a timestamp-driven buffer rather than silently producing an empty
-  one. Stream resolution comes from `acquisition/lsl_discovery.py`, which
-  already resolves by name and refuses to guess between two amplifiers.
-- `ui/status_panel.py`, `ui/event_console.py`, `ui/main_window.py` — the state,
-  the stall alarm turning red, the event feed, and the drain-loop jitter
-  counter the concurrency model calls for.
-- `inputs/key_map.py`, `inputs/qt_key_source.py` — numpad `1`/`2`/`3` gated on
-  `KeypadModifier`, `SPACE` to advance, double `ESC` inside 2 s to abort with a
-  banner on the first press. The key map is already in `config/experiment.yaml`.
+- **The abort path, tested against a robot that does not reply.** Consequence 4
+  is implemented and is exercised nowhere: the simulator's `--drop-rate`
+  deliberately never drops `ABORTED`, so every simulated abort gets its
+  confirmation. Three cases need explicit tests — the robot silent, the robot
+  gone, and the transport already closed — each asserting that the recording
+  was stopped, `SESSION_ABORTED` was marked and the files were closed
+  regardless. There are now three triggers for that path, not one: double
+  `ESC`, Ctrl-C in the headless runner, and closing the window. All three must
+  reach `DONE` on `RECORDING_STOPPED` alone.
+- **Reconnection.** `TcpJsonClient` reconnects on its own and the server adopts
+  a new connection, but nothing above the transport reports the gap. The status
+  panel should show link state, and the event log should record a disconnect
+  and a reconnect as ordinary events with their own arrival stamps, so a
+  session with a dropped link is legible afterwards.
+- **RTT logging.** `ui/session_bridge.py::ReplyLatencyTracker` already measures
+  command-to-reply latency from ordinary traffic, but every pair it can match
+  includes the robot's own processing time. A `PING`/`PONG` heartbeat gives it
+  a pair whose robot-side cost is near zero, which is the measurement that
+  deserves the name RTT and the one `session_metadata.json`'s `measured_rtt_s`
+  is waiting for — it is still written as `null`. The heartbeat must not become
+  a session-ending timeout: a missed `PONG` is a soft condition like every
+  other, and `PONG` is already a global internal row.
+- **Soft-timeout warnings, end to end.** The mechanism exists at every level —
+  `check_wait_warning`, `STATE_WAIT_WARNING` in the log and the marker stream,
+  the panel turning red. What has not been checked is a real stall: run against
+  `--drop-rate` high enough to lose an `INSTRUCTION_SHOWN`, and confirm the
+  warning appears once, that the panel keeps counting, that the state does not
+  change, and that the recording keeps running.
+- **README and `docs/protocol.md`.** `docs/protocol.md` does not exist yet and
+  is what the robot team is handed: the wire protocol, the two state machines,
+  and the rules about `is_last`, opaque `milestone_name`s and `ABORT`
+  discarding the schedule. It must stand alone — the robot team should never
+  need to read CLAUDE.md to implement against it. The README's status section
+  still describes P3a as waiting on hardware.
 
-Two constraints from earlier phases that P4 is the first code able to break:
+Two things P5 should not do:
 
-- **Key presses are stamped in the Qt handler**, not when the FSM dequeues
-  them. `EventBus.publish_signal` takes `at` keyword-only with no default
-  precisely so this cannot be forgotten.
-- **The 5 ms drain timer must never block.** The EEG viewer runs on its own
-  30 ms timer, and nothing hardware-facing may be called from the FSM thread
-  except `request_start`, `request_stop` and `is_recording`.
-
-A GUI is the first thing here that cannot be fully tested headlessly. Decide
-early what is asserted in CI (key mapping, the abort double-press window, the
-buffer fallback — all pure logic) and what needs a person looking at a screen.
+- Do not add a timeout that changes state. `handshake_timeout_s` and
+  `transport.connect_timeout_s` remain the only hard timeouts that can end a
+  session, and reconnection must not introduce a third.
+- Do not make the abort wait for anything new. A reconnection attempt in
+  progress is not a reason to delay `ABORT`; the recorder's
+  `RECORDING_STOPPED` remains the only thing `ABORTING → DONE` waits on.

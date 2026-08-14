@@ -11,10 +11,12 @@ lives in [CLAUDE.md](CLAUDE.md).
 ## Status
 
 Phases **P0** (time domain, wire protocol, transports), **P1** (robot
-simulator) and **P2** (FSM engine, event log, markers, headless runner) are
-complete. **P3a** (live LSL marker outlet, LabRecorder control, recorder
-thread) is code complete and waiting on a run with the real cap — see "Next
-task" in [CLAUDE.md](CLAUDE.md).
+simulator), **P2** (FSM engine, event log, markers, headless runner), **P3a**
+(live LSL marker outlet, LabRecorder control, recorder thread), **P3b**
+(reading a session back) and **P4** (the researcher's window and the input
+layer) are complete. P3a and P3b were verified against the real cap. Next is
+**P5** — the abort path against a silent robot, reconnection, RTT logging and
+`docs/protocol.md` — see "Next task" in [CLAUDE.md](CLAUDE.md).
 
 | Module | Role |
 |---|---|
@@ -34,6 +36,12 @@ task" in [CLAUDE.md](CLAUDE.md).
 | `acquisition/marker_outlet.py` | The live `pylsl.StreamOutlet` behind the marker sink |
 | `acquisition/labrecorder.py` | The RCS client: split deadlines, confirmed flush, no acknowledgements to trust |
 | `acquisition/recorder_service.py` | The recorder thread, and the gate that refuses a session whose markers are not confirmed to be recorded |
+| `acquisition/xdf_io.py` | Reading an XDF back: completeness, marker-locked epochs |
+| `acquisition/session_report.py` | Reconciling `events.jsonl` against the XDF marker stream |
+| `inputs/key_map.py` | The key table, the keypad gate and the abort window — no Qt, so it is unit-tested |
+| `ui/eeg_view.py` | The scrolling viewer: fixed gain in µV by default, per-channel RMS readout |
+| `ui/status_panel.py` | State, trial, last event, latency, recording, focus and loop jitter — legible across a room |
+| `ui/main_window.py` | The 5 ms drain timer, the 30 ms viewer timer, and the window whose close is an abort |
 
 Everything except `acquisition/` runs with no EEG cap, no robot and no
 LabRecorder. `--no-lsl` keeps a whole session on that path.
@@ -48,6 +56,25 @@ python scripts/check_acquisition.py          # run the gate alone; exit 3 = refu
 python scripts/list_lsl_streams.py           # find the cap's exact stream name
 python scripts/synthetic_eeg.py              # a stand-in stream, for development only
 ```
+
+## Running a session
+
+Two terminals, robot first. It is the server; the runner is the client.
+
+```bash
+python scripts/run_robot_sim.py
+```
+
+```bash
+python scripts/run_experiment_gui.py
+```
+
+SPACE advances, the subject's numeric keypad 1/2/3 are the three valences, and
+ESC twice inside two seconds aborts. Closing the window is an abort too: the
+session stops properly and the window closes once the recording has flushed.
+
+`scripts/run_experiment.py` is the same session with no window, which is what
+CI and a smoke test use.
 
 ## Running the robot simulator
 

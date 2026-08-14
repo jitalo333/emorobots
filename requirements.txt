@@ -28,20 +28,25 @@ PyYAML==6.0.3
 pylsl==1.18.2
 # Used by the prototypes; the xdf_io refactor lands in P3b.
 pyxdf==1.17.5
-# Used by scripts/synthetic_eeg.py to generate the stand-in signal, and by the
-# P4 viewer. No repository code outside scripts/ imports it yet.
+# Used by scripts/synthetic_eeg.py to generate the stand-in signal, and by
+# ui/eeg_buffer.py for the scrolling window and its statistics.
 numpy==2.4.6
 
 # --- GUI (P4) ---------------------------------------------------------------
-# PySide6 is the decided toolkit (Qt6, LGPL). Installed and verified to import
-# (Qt 6.11.1), but no repository code uses it yet.
+# PySide6 is the decided toolkit (Qt6, LGPL). As of P4 both are exercised:
+# ui/eeg_view.py, ui/status_panel.py, ui/event_console.py, ui/main_window.py
+# and inputs/qt_key_source.py. No version change in P4 -- these are the pins
+# the GUI was built and soaked against.
 PySide6==6.11.1
 pyqtgraph==0.14.0
 # NOTE: the environment also has PyQt5, which the prototypes target. With both
-# bindings present pyqtgraph picks one at import time, so the P4 viewer must set
-# PYQTGRAPH_QT_LIB=PySide6 before importing pyqtgraph, as CLAUDE.md requires.
-# PyQt5 is intentionally NOT pinned here: it belongs to prototypes/, not to the
+# bindings present pyqtgraph picks one at import time, so ui/eeg_view.py sets
+# PYQTGRAPH_QT_LIB=PySide6 before importing it, as CLAUDE.md requires. PyQt5 is
+# intentionally NOT pinned here: it belongs to prototypes/, not to the
 # refactored package.
+#
+# pyqtgraph ships no type stubs and no py.typed marker, so pyproject.toml
+# carries an `ignore_missing_imports` override for it, as it does for pylsl.
 
 # --- dev & test (P0) --------------------------------------------------------
 pytest==9.1.1
