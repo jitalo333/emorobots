@@ -221,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     try:
-        return _run_window(app, setup, ui_config, bus, args)
+        return _run_window(app, setup, ui_config, bus, latency, args)
     finally:
         setup.close()
 
@@ -231,6 +231,7 @@ def _run_window(
     setup: SessionSetup,
     ui_config: UiConfig,
     bus: ObservingEventBus,
+    latency: ReplyLatencyTracker,
     args: argparse.Namespace,
 ) -> int:
     runner = setup.runner
@@ -265,9 +266,13 @@ def _run_window(
         runner,
         ui_config,
         bus=bus,
+        latency=latency,
         key_source=key_source,
         eeg=eeg,
         now=setup.now,
+        # An unattended soak has to terminate; an attended session must not
+        # close the screen the researcher is about to read.
+        close_when_done=args.auto_operator,
     )
     window.show()
     window.raise_()

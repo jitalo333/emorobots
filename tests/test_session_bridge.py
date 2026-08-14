@@ -177,6 +177,39 @@ def test_the_median_steadies_a_noisy_last_reading():
     assert tracker.median_s == pytest.approx(0.02)
 
 
+def test_the_transport_and_the_monitor_must_share_one_tracker():
+    """The wiring bug the thirty-minute soak found, as a regression test.
+
+    ``SessionMonitor`` used to default-construct its own tracker. The composition
+    root built one, gave it to ``ObservedTransport``, and the monitor quietly
+    made a second: every command was noted into one object and every reply
+    matched against the other, so the panel read "not measured" for a whole
+    session and nothing raised. The field now has no default, which makes the
+    mistake a TypeError — and this asserts the wired-up pair actually reports a
+    latency.
+    """
+    tracker = ReplyLatencyTracker()
+    bus = ObservingEventBus()
+    monitor = SessionMonitor(bus=bus, expected_trials=1, latency=tracker)
+    transport = ObservedTransport(FakeTransport(), tracker)
+
+    command = MessageFactory(sender="pc", now=lambda: 500.0).command(
+        CommandName.SHOW_INSTRUCTION, {"instruction_id": "x"}
+    )
+    transport.send(command)
+    robot = MessageFactory(sender="robot", now=lambda: 0.0)
+    reply = robot.reply_to(command, EventName.INSTRUCTION_SHOWN)
+    bus.publish_message(Stamped(reply, received_at=500.4))
+    monitor.poll()
+
+    assert monitor.snapshot(501.0, drain=drain_summary()).rtt_s == pytest.approx(0.4)
+
+
+def test_a_monitor_cannot_default_its_own_tracker():
+    with pytest.raises(TypeError):
+        SessionMonitor(bus=ObservingEventBus(), expected_trials=1)  # type: ignore[call-arg]
+
+
 def test_the_observed_transport_delegates_and_notes():
     inner = FakeTransport()
     tracker = ReplyLatencyTracker()
@@ -196,7 +229,11 @@ def test_the_observed_transport_delegates_and_notes():
 
 @pytest.fixture
 def monitor() -> SessionMonitor:
-    return SessionMonitor(bus=ObservingEventBus(), expected_trials=3)
+    return SessionMonitor(
+        bus=ObservingEventBus(),
+        expected_trials=3,
+        latency=ReplyLatencyTracker(),
+    )
 
 
 def test_the_stall_alarm_is_recomputed_rather_than_latched(monitor: SessionMonitor):
@@ -299,7 +336,9 @@ def test_the_abort_banner_counts_down_and_disappears(monitor: SessionMonitor):
 
 def test_dropped_events_reach_the_snapshot():
     bus = ObservingEventBus(maxsize=1)
-    monitor = SessionMonitor(bus=bus, expected_trials=1)
+    monitor = SessionMonitor(
+        bus=bus, expected_trials=1, latency=ReplyLatencyTracker()
+    )
     bus.publish_signal("KEPT", at=1.0, source="robot")
     bus.publish_signal("LOST", at=2.0, source="robot")
     monitor.poll()

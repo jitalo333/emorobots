@@ -54,7 +54,11 @@ from emorobots.ui.config import UiConfig
 from emorobots.ui.eeg_view import EEGView, SampleSource
 from emorobots.ui.event_console import EventConsole
 from emorobots.ui.metrics import IntervalMeter
-from emorobots.ui.session_bridge import ObservingEventBus, SessionMonitor
+from emorobots.ui.session_bridge import (
+    ObservingEventBus,
+    ReplyLatencyTracker,
+    SessionMonitor,
+)
 from emorobots.ui.status_panel import StatusPanel
 
 __all__ = ["EEGAttachment", "MainWindow"]
@@ -114,9 +118,11 @@ class MainWindow(QMainWindow):
         config: UiConfig,
         *,
         bus: ObservingEventBus,
+        latency: ReplyLatencyTracker,
         key_source: QtKeySource,
         eeg: EEGAttachment,
         now: Callable[[], float],
+        close_when_done: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -125,11 +131,21 @@ class MainWindow(QMainWindow):
         self._bus = bus
         self._key_source = key_source
         self._now = now
+        # Only ever set for an unattended soak, alongside --auto-operator.
+        # A real session leaves its final screen up: the researcher has just
+        # been watching the subject, and DONE, or the reason it is not DONE,
+        # is the first thing they should see when they look back.
+        self._close_when_done = close_when_done
         self._origin = now()
         self._phase = _Phase()
 
+        # The same tracker ObservedTransport notes outbound commands into.
+        # Two of them is the wiring mistake SessionMonitor now refuses to
+        # make possible.
         self._monitor = SessionMonitor(
-            bus=bus, expected_trials=runner.config.expected_trial_count
+            bus=bus,
+            expected_trials=runner.config.expected_trial_count,
+            latency=latency,
         )
         self._drain = IntervalMeter("drain_loop", config.drain_interval_ms / 1000.0)
 
@@ -293,7 +309,7 @@ class MainWindow(QMainWindow):
         self._console.note(
             f"Files closed. Session written to {self._runner.session_dir}."
         )
-        if self._phase.close_requested_at is not None:
+        if self._phase.close_requested_at is not None or self._close_when_done:
             self.close()
 
     def _write_metrics(self) -> None:

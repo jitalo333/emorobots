@@ -34,7 +34,7 @@ from __future__ import annotations
 import logging
 from collections import deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from emorobots.core.event_bus import Arrival, ArrivalKind, EventBus
@@ -309,7 +309,13 @@ class SessionMonitor:
 
     bus: ObservingEventBus
     expected_trials: int
-    latency: ReplyLatencyTracker = field(default_factory=ReplyLatencyTracker)
+    #: **No default.** The tracker has to be the same object
+    #: :class:`ObservedTransport` notes commands into, and a default here made
+    #: it easy to end up with two: the transport recorded every command into
+    #: one, the monitor matched every reply against the other, and the panel
+    #: read "not measured" for a whole session while nothing raised. Requiring
+    #: it makes that a ``TypeError`` at the composition root instead.
+    latency: ReplyLatencyTracker
 
     #: Sources whose arrivals count as "the last robot event". Key presses and
     #: recorder confirmations are not what the researcher is watching for here.
