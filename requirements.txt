@@ -48,6 +48,20 @@ pyqtgraph==0.14.0
 # pyqtgraph ships no type stubs and no py.typed marker, so pyproject.toml
 # carries an `ignore_missing_imports` override for it, as it does for pylsl.
 
+# --- notebooks & docs (P5) --------------------------------------------------
+# notebooks/tutorial_sim_robot.ipynb is handed to the robot team, and its
+# stated promise is that it runs on a machine with only this repository and
+# this file installed. Nothing else here provides a kernel or a way to open a
+# .ipynb, so these two are a runtime dependency of that deliverable rather than
+# developer convenience. jupyterlab pulls in nbformat, nbclient, nbconvert and
+# jupyter_client, which is what executes the notebook in CI.
+#
+# Neither package is imported by anything under src/. The notebook itself
+# imports only emorobots and the standard library, so the tutorial's own code
+# would run under a bare interpreter.
+jupyterlab==4.6.3
+ipykernel==7.3.0
+
 # --- dev & test (P0) --------------------------------------------------------
 pytest==9.1.1
 ruff==0.16.2

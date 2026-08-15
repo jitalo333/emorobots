@@ -23,6 +23,16 @@ gatecheck_*/
 # happens to point today.
 .probe/
 
+# Jupyter's autosave copies, written beside any notebook that is opened.
+.ipynb_checkpoints/
+
+# notebooks/tutorial_sim_robot.ipynb writes nothing else into notebooks/: its
+# simulator logs and temporary config files go to a mkdtemp directory outside
+# the repository, and the one session it records lands under data/sessions/,
+# which `data/` above already covers. Committed with its outputs cleared -- a
+# notebook carrying execution output is the notebook form of committing a
+# generated file.
+
 # Machine-local config overlays: the output root, the amplifier's stream name.
 # The versioned config/*.yaml files carry placeholders and the study; these
 # carry the bench. Templates are versioned as config/*.local.yaml.example.
