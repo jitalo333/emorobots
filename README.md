@@ -8,6 +8,12 @@ live.
 The full design — architecture, wire protocol, state machines and phase plan —
 lives in [CLAUDE.md](CLAUDE.md).
 
+**Building the robot?** Start with [docs/protocol.md](docs/protocol.md), which
+is the contract, and
+[notebooks/tutorial_sim_robot.ipynb](notebooks/tutorial_sim_robot.ipynb), which
+is that contract running against our simulator. Neither needs EEG hardware, and
+between them they should mean you never have to read `src/`.
+
 ## Status
 
 Phases **P0** (time domain, wire protocol, transports), **P1** (robot
